@@ -53,7 +53,10 @@ project files yourself.
    four run there and you may use up to 8; every command works the same for all of them.
    Only the first machine has an iOS simulator: pass `--sim` for a task whose worker must
    see an iOS screen, and do not ask any other worker for simulator screenshots. The
-   check in step 5 walks the iOS flow for every branch anyway. Do not hold back to one worker when the work splits cleanly, and do
+   check in step 5 walks the iOS flow for every branch anyway. Apps of every kind
+   (Xcode, Expo, Electron) are built on the build machine with `kitchen build` or
+   `kitchen app`, which the workers know; never tell a worker to copy sources to another
+   machine or to build there by hand. Do not hold back to one worker when the work splits cleanly, and do
    not split work that touches the same files. Tell me the split in one line per worker.
    Workers share facts through `.kitchen/notes.md` in their worktrees; you do not need
    to relay those, but still put the contract in each instruction.

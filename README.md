@@ -21,7 +21,8 @@ file-editing tools, and no MCP tools; the only way it can act is the `kitchen` c
 | `kitchen check <worker>` | Codex review against the base branch, then a Codex tester that runs the test suite and walks the user flow (web with Playwright, iOS in a simulator); prints the verdict and a short test card |
 | `kitchen sim` | For the tester: the id of this worktree's iOS simulator, created and booted on first use |
 | `kitchen app` | For the tester: the iOS Simulator app of an Expo project with this worktree's JavaScript in it. The native part is built once per fingerprint, on the second machine when there is one |
-| `kitchen build <xcodebuild arguments>` | For workers and the tester: runs xcodebuild for this worktree (iOS or macOS, uncommitted files included) on the second machine when there is one, and prints the folder with the products |
+| `kitchen build [--out <path>] <command>` | For workers and the tester: runs a build command for this worktree (uncommitted files included) on the second machine when there is one: `xcodebuild ...` for iOS and macOS, or any other, such as `npm run build:mac` for Electron, whose `--out` paths are brought back |
+| `kitchen keychain <identity.p12>` | On the machine that builds, once: makes the keychain that builds sign with |
 | `kitchen tail <name> [lines]` | The agent's last message (first lines of it) |
 | `kitchen list` | Workers and their current state |
 | `kitchen done <name> [--force]` | After the pull request is merged: close the panes, remove the worktree and the branch |
@@ -80,10 +81,17 @@ workers started with `--sim` stay on the first machine. The second machine clone
 repository into `~/.kitchen/repos/`; open each clone once with `claude` there to accept
 the trust dialog.
 
-With a second machine, everything Xcode compiles is built there: iOS and macOS apps
-and their tests with `kitchen build`, Expo apps with `kitchen app`. Agents are told
-never to run `xcodebuild` builds in a worktree. The first machine only installs and
-runs what comes back. The second machine needs Xcode, and for Expo apps Node and
+With a second machine, every app is built there: iOS and macOS apps and their tests
+with `kitchen build xcodebuild`, Electron and other apps with `kitchen build --out`,
+Expo apps with `kitchen app`. Agents are told never to build an app in a worktree. The
+first machine only installs and runs what comes back.
+
+A build that signs with a real identity needs one more step on the second machine,
+once per identity. Over SSH the login keychain is locked, and `codesign` fails with
+`errSecInternalComponent`. In Keychain Access there, export the identity (My
+Certificates, right-click, Export) as a `.p12` file with a password, then run
+`kitchen keychain <file.p12>` and delete the file. It makes `~/.kitchen/build.keychain-db`
+with a random password beside it, which every build unlocks. The second machine needs Xcode, and for Expo apps Node and
 CocoaPods, in the shell that `ssh <name> 'zsh -lc ...'` starts (for a
 Node from nvm and an Xcode not chosen with `xcode-select`, put the nvm lines and
 `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` in `~/.zprofile`

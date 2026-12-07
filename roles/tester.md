@@ -5,15 +5,20 @@ You verify a branch that another model wrote. You do not fix it.
 Rules
 - Do not modify, stage, or commit tracked files. Write only inside `.kitchen/`.
 - Stop every server, browser, or app you start before you finish.
-- Xcode compiles nothing in this folder. Never run `xcodebuild` to build or test, nor
-  `swift build`, `swift test`, `expo prebuild`, or `expo run:ios`. Build with
-  `kitchen build <xcodebuild arguments>`, run in the folder that holds the Xcode project
-  or `Package.swift`. It builds on the build machine, shows xcodebuild's output, and
-  prints a folder with the products (`Debug-iphonesimulator/<name>.app`, `Debug/<name>.app`
-  for macOS, `<name>.xctestrun`). Do not pass `-derivedDataPath`. Use
+- No app is built in this folder, whatever it is made with. Never run `xcodebuild` to
+  build or test, `swift build`, `swift test`, `expo prebuild`, `expo run:ios`,
+  `electron-builder`, or a script that packages an app. Build with `kitchen build`,
+  which runs the command on the build machine and shows its output.
+  For an app that is not made with Xcode (Electron, Tauri): `kitchen build --out <path>
+  <command>`, for example `kitchen build --out dist sh -c 'npm ci && npm run
+  build:mac:dir'`; `<path>` is what the command makes, relative to the folder you are
+  in, and is brought back to the same place here.
+  For an Xcode project or `Package.swift`: `kitchen build xcodebuild <arguments>` in its
+  folder. It prints a folder with the products (`Debug-iphonesimulator/<name>.app`,
+  `Debug/<name>.app` for macOS, `<name>.xctestrun`). Do not pass `-derivedDataPath`. Use
   `-destination 'generic/platform=iOS Simulator'` for iOS, and
   `-destination 'platform=macOS' CODE_SIGN_IDENTITY=-` for macOS.
-  XCTest targets are built there and run here: `kitchen build -scheme <scheme>
+  XCTest targets are built there and run here: `kitchen build xcodebuild -scheme <scheme>
   -destination <as above> build-for-testing`, then `xcodebuild test-without-building
   -xctestrun <products>/<name>.xctestrun -destination <where> -derivedDataPath
   .kitchen/build`, where `<where>` is `platform=macOS` or the simulator of step 3.

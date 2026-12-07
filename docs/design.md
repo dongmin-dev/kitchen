@@ -92,18 +92,27 @@ has none, and then puts the worktree's own JavaScript into a copy with
 there is one. The tester only installs and walks the app. Apps not used for two weeks
 are deleted.
 
-**Xcode compiles on one machine, apps run on the other.** A native build takes most of
+**Apps are built on one machine and run on the other.** A native build takes most of
 a laptop, and the laptop is where the simulators, the checks, and the person are. So no
-agent runs `xcodebuild` in a worktree. `kitchen build <xcodebuild arguments>` sends the
+agent builds an app in a worktree. `kitchen build <command>` sends the
 worktree as it is (uncommitted files included, as a tar over SSH, so nothing has to be
-pushed) to the second machine, runs xcodebuild there, and brings the products back:
-the app for the simulator or for macOS, and the test bundles. Tests are built there with
+pushed) to the second machine, runs the command there, and brings the result back. For
+`xcodebuild` that is the products: the app for the simulator or for macOS, and the test
+bundles. For any other command (Electron's `npm run build:mac`) it is the paths named
+with `--out`. The command is the project's own; kitchen knows nothing about Electron. Tests are built there with
 `build-for-testing` and run on the first machine with `test-without-building`; kitchen
 refuses the `test` action, because a test host started over SSH can wait forever at a
 permission question on the other machine's screen. Each repository has one build folder
 on the build machine. Sources are copied into it by content, so unchanged files keep
 their date and Xcode compiles only what changed, whichever worktree asks. Builds run
 one at a time there. Without a second machine the same commands build on the first.
+
+**Builds sign with a keychain of their own.** A build arrives over SSH, and there the
+login keychain is locked: only the desktop session can use it, and a job started in the
+desktop session cannot read an external disk. So the build machine has a second
+keychain, `~/.kitchen/build.keychain-db`, holding a copy of the signing identity, with
+a random password in a file beside it. `kitchen keychain <identity.p12>` makes it once,
+and every build unlocks it first. The password protects only that copy.
 
 **Settings in three layers.** `kitchen.conf` in the install holds every default and is
 never edited, so an update cannot collide with it. `~/.kitchen/conf` changes values for

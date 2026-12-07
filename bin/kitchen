@@ -55,7 +55,7 @@ unlock() { trap - EXIT; rmdir "$DATA/lock" 2>/dev/null || true; }
 need_herdr() { [ "${HERDR_ENV:-}" = 1 ] || die "run this inside Herdr (start 'herdr' first)"; }
 
 valid_name() {
-  echo "$1" | grep -Eq '^[a-z][a-z0-9_-]{0,31}$' \
+  grep -Eq '^[a-z][a-z0-9_-]{0,31}$' <<<"$1" \
     || die "bad name '$1': lowercase letters, digits, - or _, start with a letter, max 32"
 }
 
@@ -479,12 +479,12 @@ cmd_sim() {
   k="$top/.kitchen"
   mkdir -p "$k"
   udid=$(cat "$k/sim" 2>/dev/null || true)
-  if [ -z "$udid" ] || ! xcrun simctl list devices | grep -qF "$udid"; then
+  if [ -z "$udid" ] || ! grep -qF "$udid" <<<"$(xcrun simctl list devices)"; then
     udid=$(xcrun simctl create "kitchen-$(basename "$top")" "$SIM_DEVICE") \
       || die "could not create an '$SIM_DEVICE' simulator (is an iOS runtime installed?)"
     echo "$udid" > "$k/sim"
   fi
-  if ! xcrun simctl list devices | grep -F "$udid" | grep -q Booted; then
+  if ! grep -q Booted <<<"$(xcrun simctl list devices | grep -F "$udid")"; then
     while :; do
       lock
       if [ "$(xcrun simctl list devices | grep -c 'kitchen-.*(Booted)' || true)" -lt "$SIM_MAX" ]; then
@@ -509,10 +509,11 @@ snapshot() {
   tree=$(GIT_INDEX_FILE="$idx" git add -A :/ && GIT_INDEX_FILE="$idx" git write-tree) || true
   rm -f "$idx"
   [ -n "$tree" ] || die "could not read the files of this worktree"
-  git archive "$tree"
+  # From a subfolder "git archive" would print that subfolder only.
+  git -C "$(git rev-parse --show-toplevel)" archive "$tree"
 }
 
-# Nothing is compiled by Xcode in a worktree. The sources go to the machine that builds
+# No app is built in a worktree. The sources go to the machine that builds
 # (the second machine when REMOTE=true, otherwise this one) as a tar over SSH, and the
 # products come back the same way, so nothing has to be pushed first.
 
@@ -553,28 +554,62 @@ cmd_app() {
   echo "$k/app/$(basename "$base"/*.app)"
 }
 
-# xcodebuild for the folder this is run in, with the arguments given, for workers and
-# the tester: any Xcode project or Swift package, for iOS or macOS. xcodebuild's output
-# goes to stderr. What it built is put in .kitchen/products, printed as a path.
+# Run a build command for the folder this is run in, for workers and the tester:
+# "kitchen build xcodebuild <arguments>" for any Xcode project or Swift package, or any
+# other command that builds an app (npm run build:mac for Electron). The command's output
+# goes to stderr. What xcodebuild built is put in .kitchen/products, printed as a path;
+# for another command each --out path is brought back to where it was made.
 # Tests are built there and run here: a test that runs over SSH on the machine that
 # builds can stop at a permission question on that machine's screen.
 cmd_build() {
-  local top k name sub a
-  [ $# -gt 0 ] || die "usage: kitchen build <xcodebuild arguments>"
-  for a in "$@"; do
-    if [ "$a" = test ]; then
-      die "tests run on this machine: 'kitchen build ... build-for-testing', then 'xcodebuild test-without-building -xctestrun <products>/<name>.xctestrun -destination ...'"
-    fi
-  done
+  local top k name sub a outs=() usage="usage: kitchen build [--out <path>]... <command> [arguments]"
+  while [ "${1:-}" = --out ]; do outs+=("${2:-}"); shift 2 || die "$usage"; done
+  case "${1:--}" in -*) die "$usage   (for Xcode: kitchen build xcodebuild -scheme ...)" ;; esac
   top=$(git rev-parse --show-toplevel 2>/dev/null) || die "run 'kitchen build' inside a worktree"
   sub=$(git rev-parse --show-prefix)
   name=$(basename "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")")
+  if [ "$1" != xcodebuild ]; then
+    snapshot | if [ "$REMOTE" = true ]; then remote _build "$name" "$sub" ${outs[@]+"${outs[@]}"} -- "$@"; else cmd__build "$name" "$sub" ${outs[@]+"${outs[@]}"} -- "$@"; fi \
+      | tar -xf - || die "'$1' did not succeed; its output is above"
+    if [ ${#outs[@]} -gt 0 ]; then printf '%s\n' "${outs[@]}"; fi
+    return
+  fi
+  for a in "$@"; do
+    if [ "$a" = test ]; then
+      die "tests run on this machine: 'kitchen build xcodebuild ... build-for-testing', then 'xcodebuild test-without-building -xctestrun <products>/<name>.xctestrun -destination ...'"
+    fi
+  done
   k="$top/.kitchen"
   rm -rf "$k/products"
   mkdir -p "$k/products"
-  snapshot | if [ "$REMOTE" = true ]; then remote _xcodebuild "$name" "$sub" "$@"; else cmd__xcodebuild "$name" "$sub" "$@"; fi \
+  snapshot | if [ "$REMOTE" = true ]; then remote _build "$name" "$sub" -- "$@"; else cmd__build "$name" "$sub" -- "$@"; fi \
     | tar -C "$k/products" -xf - || die "xcodebuild did not succeed; its output is above"
   echo "$k/products"
+}
+
+# Signing on the machine that builds. A build that arrives over SSH cannot use the login
+# keychain: it is locked there and only the desktop can unlock it. So that machine gets a
+# keychain of its own with a copy of the signing identity, exported once as a .p12 file
+# from Keychain Access, and a password kept beside it that every build unlocks it with.
+cmd_keychain() {
+  local kc="$DATA/build.keychain-db" pass p12pass others
+  [ -f "${1:-}" ] || die "usage: kitchen keychain <identity.p12>   (run on the machine that builds)"
+  printf 'Password of %s: ' "$1" >&2
+  read -rs p12pass; echo >&2
+  pass=$(openssl rand -hex 24)
+  others=$(security list-keychains -d user | tr -d '"' | grep -vF "$kc" || true)
+  security delete-keychain "$kc" 2>/dev/null || true
+  (umask 077; echo "$pass" > "$DATA/build.keychain-pass")
+  security create-keychain -p "$pass" "$kc"
+  security set-keychain-settings "$kc"
+  security unlock-keychain -p "$pass" "$kc"
+  security import "$1" -k "$kc" -f pkcs12 -P "$p12pass" -T /usr/bin/codesign -T /usr/bin/security >/dev/null \
+    || die "could not import $1 (wrong password?)"
+  security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$kc" >/dev/null
+  # First in the list, so that codesign takes the identity from here.
+  # shellcheck disable=SC2086
+  security list-keychains -d user -s "$kc" $others
+  security find-identity -v -p codesigning "$kc"
 }
 
 # The two commands below run on the machine that builds. Each repository has one build
@@ -613,15 +648,28 @@ cmd__expo() {
   build_end
 }
 
-# Run xcodebuild in folder $2 of the sources and print the products on stdout (a tar).
-cmd__xcodebuild() {
-  local sub=$2
+# Run a command in folder $2 of the sources and print what it made on stdout (a tar):
+# for xcodebuild the products, otherwise the paths named before "--".
+cmd__build() {
+  local sub=$2 outs=()
   build_src "$1"
   shift 2
+  while [ "$1" != -- ]; do outs+=("$1"); shift; done
+  shift
   cd "$D/src/$sub"
-  xcodebuild -derivedDataPath "$D/dd" "$@" >&2 </dev/null || die "xcodebuild failed on $(hostname -s)"
-  mkdir -p "$D/dd/Build/Products"
-  tar -C "$D/dd/Build/Products" -cf - .
+  if [ -f "$DATA/build.keychain-db" ]; then
+    security unlock-keychain -p "$(cat "$DATA/build.keychain-pass")" "$DATA/build.keychain-db" \
+      || die "could not unlock the build keychain on $(hostname -s); run 'kitchen keychain' there again"
+  fi
+  if [ "$1" = xcodebuild ]; then
+    shift
+    xcodebuild -derivedDataPath "$D/dd" "$@" >&2 </dev/null || die "xcodebuild failed on $(hostname -s)"
+    mkdir -p "$D/dd/Build/Products"
+    tar -C "$D/dd/Build/Products" -cf - .
+  else
+    "$@" >&2 </dev/null || die "'$1' failed on $(hostname -s)"
+    if [ ${#outs[@]} -gt 0 ]; then tar -cf - "${outs[@]}"; else tar -cf - -T /dev/null; fi
+  fi
   build_end
 }
 
@@ -707,7 +755,7 @@ cmd_doctor() {
   for c in orchestrator worker designer tester; do
     if [ -f "$KITCHEN_HOME/roles/$c.md" ]; then echo "ok       roles/$c.md"; else echo "MISSING  roles/$c.md"; ok=0; fi
   done
-  if command -v codex >/dev/null 2>&1 && codex mcp list 2>/dev/null | grep -qi playwright; then
+  if command -v codex >/dev/null 2>&1 && grep -qi playwright <<<"$(codex mcp list 2>/dev/null)"; then
     echo "ok       Codex has Playwright"
   else
     echo "note     Codex has no Playwright MCP; browser flow checks will be skipped"
@@ -728,7 +776,7 @@ cmd_doctor() {
   if [ "$REMOTE" != true ]; then
     echo "note     second machine is off (REMOTE=false); all workers run here"
   else
-    if herdr machine status 2>/dev/null | grep -q "$REMOTE_HOST.*reachable" && remote doctor >/dev/null 2>&1; then
+    if grep -q "$REMOTE_HOST.*reachable" <<<"$(herdr machine status 2>/dev/null)" && remote doctor >/dev/null 2>&1; then
       echo "ok       second machine $REMOTE_HOST"
     else
       echo "MISSING  second machine $REMOTE_HOST: needs 'herdr machine add $REMOTE_HOST', SSH without a password, and a passing 'kitchen doctor' there"; ok=0
@@ -775,10 +823,11 @@ case "$cmd" in
   app)      cmd_app ;;
   build)    cmd_build "$@" ;;
   _expo)    cmd__expo "$@" ;;
-  _xcodebuild) cmd__xcodebuild "$@" ;;
+  _build)   cmd__build "$@" ;;
+  keychain) cmd_keychain "$@" ;;
   list)     cmd_list ;;
   done)     cmd_done "$@" ;;
   conf)     cmd_conf ;;
   doctor)   cmd_doctor ;;
-  *) sed -n '2,3p' "$0"; echo "commands: worker designer tell wait tail check sim app build list done conf doctor" ;;
+  *) sed -n '2,3p' "$0"; echo "commands: worker designer tell wait tail check sim app build keychain list done conf doctor" ;;
 esac

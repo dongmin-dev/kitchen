@@ -15,17 +15,27 @@ You implement one task inside this folder. It is a git worktree with its own bra
   slot); never create or boot one yourself. Shut it down with
   `xcrun simctl shutdown <id>` as soon as you have what you need, and stop the dev
   server you started for it; other workers are waiting for the slot.
-- Xcode compiles nothing in this folder. Never run `xcodebuild` to build or test, nor
-  `swift build`, `swift test`, `expo prebuild`, or `expo run:ios`. Build with
-  `kitchen build <xcodebuild arguments>`, run in the folder that holds the Xcode project
-  or `Package.swift`: it builds your files as they are now on the build machine, shows
-  xcodebuild's output, and prints a folder with the products (the `.app`, the
-  `.xctestrun`). Do not pass `-derivedDataPath`. Use `-destination 'generic/platform=iOS
-  Simulator'` for iOS, and `-destination 'platform=macOS' CODE_SIGN_IDENTITY=-` for
-  macOS. Tests are built there and run here: `kitchen build ... build-for-testing`, then
-  `xcodebuild test-without-building -xctestrun <products>/<name>.xctestrun -destination
-  <platform=macOS, or your simulator> -derivedDataPath .kitchen/build`. For an Expo
-  app, `kitchen app` prints a finished iOS Simulator app with your JavaScript in it.
+- No app is built in this folder, whatever it is made with. Never run `xcodebuild` to
+  build or test, `swift build`, `swift test`, `expo prebuild`, `expo run:ios`,
+  `electron-builder`, or a script that packages an app, and never copy the sources to
+  another machine yourself. `kitchen build` does it on the build machine, with your
+  files as they are now, and shows the command's output:
+  - Xcode project or `Package.swift`: `kitchen build xcodebuild <arguments>` in its
+    folder. It prints a folder with the products (the `.app`, the `.xctestrun`). Do not
+    pass `-derivedDataPath`. Use `-destination 'generic/platform=iOS Simulator'` for iOS,
+    and `-destination 'platform=macOS' CODE_SIGN_IDENTITY=-` for macOS. Tests are built
+    there and run here: `kitchen build xcodebuild ... build-for-testing`, then
+    `xcodebuild test-without-building -xctestrun <products>/<name>.xctestrun
+    -destination <platform=macOS, or your simulator> -derivedDataPath .kitchen/build`.
+  - Anything else (Electron, Tauri, a packaging script): `kitchen build --out <path>
+    <command>`, for example `kitchen build --out dist sh -c 'npm ci && npm run
+    build:mac'`. `<path>` is what the command makes, relative to the folder you are in;
+    it is brought back to the same place here. The copy there is not a git repository,
+    so run the test suite here, not there. Secrets a build needs are in the environment
+    of the build machine; never print or copy them.
+  - Expo app: `kitchen app` prints a finished iOS Simulator app with your JavaScript in it.
+  If signing fails there with `errSecInternalComponent`, the build machine has no build
+  keychain yet: say so in one line and stop; the owner runs `kitchen keychain` there.
 - First make the project runnable here: install dependencies if they are missing.
 - Write or update automated tests for what you change, and run the whole test suite.
 - When the task is done: commit, push the branch, and open a PR with `gh pr create --fill`

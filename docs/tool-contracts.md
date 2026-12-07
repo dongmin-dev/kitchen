@@ -174,6 +174,30 @@ SwiftUI app for iOS and macOS with a unit test target.
   its end, only on `exit`; and with `set -e` a failing command in an `EXIT` trap becomes
   the exit status.
 
+## Signing and other builds on the second machine
+
+Observed on the Mac mini (macOS 27.2.1) with an "Apple Development" identity in the
+login keychain and the build folders on an external disk.
+
+- Over SSH, and in a Herdr pane there (`launchctl managername` prints `Background` in
+  both), `codesign -s IDENTITY` fails with `errSecInternalComponent` and `security
+  show-keychain-info login.keychain-db` says "User interaction is not allowed".
+- A launchd job started with `launchctl bootstrap gui/UID` runs in the `Aqua` session
+  and signs with the same identity without any question, but every access to the
+  external disk fails at once with "Operation not permitted", for zsh and for bash.
+- A keychain made with `security create-keychain -p PASS`, `set-keychain-settings`,
+  `import X.p12 -T /usr/bin/codesign`, and `set-key-partition-list -S apple-tool:,apple:
+  -s -k PASS`, put first in `security list-keychains -d user -s`, signs over SSH after
+  `security unlock-keychain -p PASS` in that SSH session (tried with a self-signed
+  identity through `kitchen build`).
+- `git archive TREE` run in a subfolder prints only that subfolder; `git -C TOP archive
+  TREE` prints the whole tree.
+- `tar -cf - -T /dev/null` prints an empty archive that `tar -xf -` accepts.
+- An Electron app (electron-builder 26, Electron 41) was packaged there through
+  `kitchen build sh -c 'npm ci && npx electron-builder --mac --arm64 -c.mac.identity=null'`
+  in 55 seconds: the zip, the DMG, and their block maps were made over SSH. Its test
+  suite failed there, because it calls `git ls-files` and the copy is not a repository.
+
 ## A second machine (Herdr machines and SSH)
 
 Observed between two Macs with Herdr 0.9.5 on both.
@@ -213,6 +237,7 @@ Observed between two Macs with Herdr 0.9.5 on both.
   were run by hand), and a second fingerprint reusing the build folder on the second
   machine.
 - A macOS flow walked by the tester with `agent-device --platform macos`.
+- `kitchen keychain` with a real Apple identity, and an Electron build signed with it.
 - `kitchen build` for a Swift package without an Xcode project, and for a project that
   needs `pod install` or `npm ci` first (React Native without Expo): nothing installs
   those on the build machine.

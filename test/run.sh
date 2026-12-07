@@ -123,19 +123,31 @@ check "refuses a project without Expo"     has "$out" "not an Expo project"
 
 echo "# build"
 echo n1 > "$W/.fingerprint"
-out=$(cd "$W" && "$K" build -scheme demo -sdk iphonesimulator 2>/dev/null)
+out=$(cd "$W" && "$K" build xcodebuild -scheme demo -sdk iphonesimulator 2>/dev/null)
 check "prints the products of the worktree" test "$out" = "$(cd "$W" && pwd -P)/.kitchen/products"
 check "builds files that are not committed" test -f "$out/Release-iphonesimulator/demo.app/n1"
 check "passes the arguments to xcodebuild" has "$(cat "$STUB_LOG")" "[-scheme] [demo] [-sdk] [iphonesimulator]"
 check "leaves the worktree's index alone"  test -z "$(git -C "$W" diff --cached --name-only)"
 mkdir "$W/pkg"; echo n2 > "$W/pkg/.fingerprint"
-out=$(cd "$W/pkg" && "$K" build -scheme demo 2>/dev/null)
+out=$(cd "$W/pkg" && "$K" build xcodebuild -scheme demo 2>/dev/null)
 check "builds in the folder it is run in"  test -f "$out/Release-iphonesimulator/demo.app/n2"
 rm -r "$W/pkg"
-(cd "$W" && "$K" build -scheme demo >/dev/null 2>&1)
+(cd "$W" && "$K" build xcodebuild -scheme demo >/dev/null 2>&1)
+echo root > "$W/rootfile"; mkdir "$W/pkg"; echo n4 > "$W/pkg/.fingerprint"
+(cd "$W/pkg" && "$K" build xcodebuild -scheme demo >/dev/null 2>&1)
+check "sends the whole worktree from a subfolder" test -f "$T/data/build/repo/src/rootfile"
+rm -r "$W/pkg" "$W/rootfile"
+(cd "$W" && "$K" build xcodebuild -scheme demo >/dev/null 2>&1)
+out=$(cd "$W" && "$K" build --out dist sh -c 'mkdir dist && cat .fingerprint > dist/made' 2>&1)
+check "runs any other build command"       test "$(cat "$W/dist/made")" = n1
+check "prints what it brought back"        test "$out" = dist
+rm -r "$W/dist"
+check "brings nothing back without --out"  bash -c "cd '$W' && '$K' build sh -c 'mkdir dist' && test ! -e dist"
+check "asks for a command"                 has "$(cd "$W" && "$K" build -scheme demo 2>&1)" "kitchen build xcodebuild"
+check "fails when the command fails"       has "$(cd "$W" && "$K" build false 2>&1)" "'false' did not succeed"
 check "drops files that were deleted"      test ! -e "$T/data/build/repo/src/pkg"
-out=$(cd "$W" && STUB_FAIL_BUILD=1 "$K" build -scheme demo 2>&1)
-check "refuses to run tests over there"    has "$(cd "$W" && "$K" build -scheme demo test 2>&1)" "build-for-testing"
+out=$(cd "$W" && STUB_FAIL_BUILD=1 "$K" build xcodebuild -scheme demo 2>&1)
+check "refuses to run tests over there"    has "$(cd "$W" && "$K" build xcodebuild -scheme demo test 2>&1)" "build-for-testing"
 check "fails when xcodebuild fails"        has "$out" "xcodebuild did not succeed"
 check "shows xcodebuild's output"          has "$out" "error: build failed"
 check "releases the build lock"            test ! -e "$T/data/build/lock"
@@ -227,9 +239,11 @@ check "builds the app on the second machine" test -d "$T/remote/build/repo/dd"
 check "brings the app back"                test -f "$app/native"
 check "builds nothing here then"           test ! -e "$T/data/build/repo/dd/Build/Products/Release-iphonesimulator/demo.app/fp3"
 echo n3 > "$T/data/worktrees/repo--wl/.fingerprint"
-out=$(cd "$T/data/worktrees/repo--wl" && "$K" build -scheme demo 2>/dev/null)
+out=$(cd "$T/data/worktrees/repo--wl" && "$K" build xcodebuild -scheme demo 2>/dev/null)
 check "runs xcodebuild on the second machine" test -f "$T/remote/build/repo/dd/Build/Products/Release-iphonesimulator/demo.app/n3"
 check "brings the products back"           test -f "$out/Release-iphonesimulator/demo.app/n3"
+(cd "$T/data/worktrees/repo--wl" && "$K" build --out dist sh -c 'mkdir dist && pwd > dist/where' >/dev/null 2>&1)
+check "runs another command over there"    grep -q "$T/remote/build/repo/src" "$T/data/worktrees/repo--wl/dist/where"
 check "runs no xcodebuild here then"       test ! -e "$T/data/build/repo/dd/Build/Products/Release-iphonesimulator/demo.app/n3"
 sed -i '' 's/^REMOTE=true/REMOTE=false/' "$T/data/conf"
 "$K" worker wo feat/o >/dev/null 2>&1

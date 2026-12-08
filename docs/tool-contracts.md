@@ -196,7 +196,12 @@ login keychain and the build folders on an external disk.
 - An Electron app (electron-builder 26, Electron 41) was packaged there through
   `kitchen build sh -c 'npm ci && npx electron-builder --mac --arm64 -c.mac.identity=null'`
   in 55 seconds: the zip, the DMG, and their block maps were made over SSH. Its test
-  suite failed there, because it calls `git ls-files` and the copy is not a repository.
+  suite failed there, because it calls `git ls-files` and the copy was not a repository.
+  The same app, signed with an Apple Development identity from the build keychain, took
+  12 minutes with `npm ci`, 147 tests, the zip and the DMG.
+- `git init -q` in a folder that is already a repository changes nothing, and
+  `git add -A -f` after it makes `git ls-files` print every file of the folder. `rsync
+  --delete --exclude /.git` leaves that `.git` folder in place.
 
 ## A second machine (Herdr machines and SSH)
 

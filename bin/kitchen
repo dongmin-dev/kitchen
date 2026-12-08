@@ -627,8 +627,10 @@ build_src() {
   rm -rf "$D/in"
   mkdir "$D/in"
   tar -C "$D/in" -xf -
-  rsync -rlpc --delete "$D/in/" "$D/src/"
+  rsync -rlpc --delete --exclude /.git "$D/in/" "$D/src/"
   rm -rf "$D/in"
+  # A build script or a test may ask git for the list of files ("git ls-files").
+  git -C "$D/src" init -q >&2 && git -C "$D/src" add -A -f >&2
 }
 build_end() { trap - EXIT; rmdir "$(dirname "$D")/lock" 2>/dev/null || true; }
 

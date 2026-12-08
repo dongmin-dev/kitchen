@@ -30,8 +30,9 @@ You implement one task inside this folder. It is a git worktree with its own bra
   - Anything else (Electron, Tauri, a packaging script): `kitchen build --out <path>
     <command>`, for example `kitchen build --out dist sh -c 'npm ci && npm run
     build:mac'`. `<path>` is what the command makes, relative to the folder you are in;
-    it is brought back to the same place here. The copy there is not a git repository,
-    so run the test suite here, not there. Secrets a build needs are in the environment
+    it is brought back to the same place here. The copy there is a git repository with
+    the same files and no commits, and files that git ignores (`node_modules`) are
+    removed before each build, so install, test, and package in one command. Secrets a build needs are in the environment
     of the build machine; never print or copy them.
   - Expo app: `kitchen app` prints a finished iOS Simulator app with your JavaScript in it.
   If signing fails there with `errSecInternalComponent`, the build machine has no build

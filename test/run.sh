@@ -141,6 +141,7 @@ rm -r "$W/pkg" "$W/rootfile"
 out=$(cd "$W" && "$K" build --out dist sh -c 'mkdir dist && cat .fingerprint > dist/made' 2>&1)
 check "runs any other build command"       test "$(cat "$W/dist/made")" = n1
 check "prints what it brought back"        test "$out" = dist
+check "lists the files with git there"     bash -c "cd '$W' && '$K' build --out dist sh -c 'mkdir -p dist && git ls-files > dist/list' >/dev/null 2>&1 && grep -qx .fingerprint dist/list"
 rm -r "$W/dist"
 check "brings nothing back without --out"  bash -c "cd '$W' && '$K' build sh -c 'mkdir dist' && test ! -e dist"
 check "asks for a command"                 has "$(cd "$W" && "$K" build -scheme demo 2>&1)" "kitchen build xcodebuild"

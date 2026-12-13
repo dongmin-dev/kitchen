@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const version = "2.0.0"
+const version = "2.0.1"
 const usage = `Kitchen · autonomous development
 
   kitchen [chef] [options] [goal]  open a persistent Claude Code Orchestrator

@@ -116,7 +116,6 @@ func (j *Job) verify(ctx context.Context, c check) (r Report) {
 		} else if ctx.Err() != nil {
 			r.Detail = ctx.Err().Error()
 		} else {
-			// A nonzero exit can be a product failure, missing runtime or setup failure.
 			c.role = fmt.Sprintf("The required command %q exited unsuccessfully. Inspect %s to classify as FAIL for product defects, BLOCKED for setup problems or ERROR for tool issues. Never return PASS.", j.Config.Test, f.Name())
 		}
 	}
@@ -185,8 +184,6 @@ func (j *Job) verify(ctx context.Context, c check) (r Report) {
 	return
 }
 
-// The evidence root was created for this check alone. Never follow a
-// replacement directory or a symlink into a user's checkout during cleanup.
 func cleanTestOutputs(scratch, evidence string, original os.FileInfo) error {
 	err := os.RemoveAll(scratch)
 	info, e := os.Lstat(evidence)
@@ -234,8 +231,6 @@ func (j *Job) run(ctx context.Context) error {
 	if j.Plan == nil {
 		return errors.New("no plan supplied by the Orchestrator")
 	}
-	// Only this controller holds the run lock. Do not accept stale answers
-	// from a previously killed controller.
 	if err := j.resolvePending(ctx, "", "controller restarted"); err != nil {
 		return err
 	}

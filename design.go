@@ -110,14 +110,10 @@ type completion struct {
 	err   error
 }
 
-// The coordinator alone mutates the checkpoint. Only tasks whose inputs
-// are ready consume a slot. Index -1 represents the independent design job.
 func (j *Job) build(ctx context.Context) error {
 	if e := j.mark("implementing"); e != nil {
 		return e
 	}
-	// Schedule ready tasks even when all permits are in use. A worker
-	// waiting on Chef lends its permit to the next independent task.
 	j.slots = make(chan struct{}, j.Config.Jobs)
 	defer func() { j.slots = nil }()
 	done := make(chan completion, len(j.Tasks)+1)

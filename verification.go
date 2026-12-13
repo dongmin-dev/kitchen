@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-// Only a previous pass for the same inputs in this run can be reused.
-// Screens and design reviews always run against fresh evidence.
 func (j *Job) checked(ctx context.Context, c check) Report {
 	if strings.HasPrefix(c.name, "ui-") {
 		return j.verify(ctx, c)
@@ -105,7 +103,7 @@ func (j *Job) compare(ctx context.Context, reports []Report) (r Report) {
 
 type device struct{ Name, UDID string }
 
-// The daemon can outlive a simulator. Close only the exact run and device.
+// The daemon can outlive a simulator.
 func (j *Job) closeDevice(ctx context.Context, d device) error {
 	home, _ := os.UserHomeDir()
 	if _, e := os.Stat(filepath.Join(home, ".agent-device", "sessions", j.ID)); os.IsNotExist(e) {

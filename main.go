@@ -1,4 +1,3 @@
-// Kitchen runs one durable, autonomous development job per request.
 package main
 
 import (
@@ -57,7 +56,7 @@ type Job struct {
 	Config                                Config
 	Plan                                  *Plan
 	Notes                                 []string
-	Tasks                                 []string // immutable worker commit IDs, aligned with Plan.Tasks
+	Tasks                                 []string
 	Candidate                             string
 	Round, Refreshes                      int
 	Reports                               []Report
@@ -355,7 +354,6 @@ func launch(ctx context.Context, j *Job, detach bool) error {
 		return e
 	}
 	if detach {
-		// Never let an immediate wait see a stale blocked state after resume.
 		lock, e := j.lock()
 		if e != nil {
 			return e

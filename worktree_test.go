@@ -20,8 +20,6 @@ func TestSharedWorktreeRegistration(t *testing.T) {
 	linked, e := j.tree(ctx, "linked", j.Base)
 	must(t, e)
 	other := &Job{Repo: linked, dir: t.TempDir()}
-	// Both jobs must see the same registry lock, even when launched
-	// from separate checkouts. Canceling a wait leaves no placeholder.
 	f, e := os.Open(g(t, "rev-parse", "--path-format=absolute", "--git-common-dir"))
 	must(t, e)
 	defer f.Close()

@@ -211,7 +211,6 @@ func TestDecisionScopeAndDuplicateReplies(t *testing.T) {
 	t.Setenv("KITCHEN_WATCH_KEY", strings.Repeat("b", 32))
 	j, e := testJob(t, "--local")
 	must(t, e)
-	// Hold the run lock as a live controller would.
 	lock, e := j.lock()
 	must(t, e)
 	defer lock.Close()

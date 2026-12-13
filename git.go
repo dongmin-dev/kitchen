@@ -53,9 +53,7 @@ func remoteBase(ctx context.Context, repo string) (string, string, error) {
 }
 
 // Git can enumerate a sibling while its commondir is only partially
-// initialized. Serialize registry edits on the shared directory inode,
-// including controllers launched from different linked checkouts. The
-// lock is released before any worker, build or check starts.
+// initialized.
 func (j *Job) worktree(ctx context.Context, args ...string) error {
 	common, err := git(ctx, j.Repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
@@ -84,7 +82,7 @@ func (j *Job) tree(ctx context.Context, label, sha string) (string, error) {
 		return "", e
 	}
 	if e = j.worktree(ctx, "add", "--detach", dir, sha); e != nil {
-		_ = os.Remove(dir) // only an empty, unregistered placeholder
+		_ = os.Remove(dir)
 		return "", e
 	}
 	return dir, nil
@@ -182,8 +180,6 @@ func (j *Job) combine(ctx context.Context, commits []string) (string, error) {
 	return head, nil
 }
 
-// A busy repository can advance while workers are building. Include a clean
-// fast-forward of the base in a new merge commit, then repeat all checks.
 func (j *Job) refresh(ctx context.Context) (bool, error) {
 	if j.Config.Local {
 		return false, nil
@@ -274,7 +270,6 @@ func (j *Job) publish(ctx context.Context) error {
 	if base != j.BaseRef || sha != j.Base {
 		return errors.New("default branch advanced, start a fresh run against the new base")
 	}
-	// Push the verified SHA, not a potentially moved local branch. Never force-push.
 	if _, e = git(ctx, j.Repo, "push", "origin", j.Candidate+":"+ref); e != nil {
 		return e
 	}

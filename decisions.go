@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-// Chef and the controller are separate processes. A decision has a short
-// transaction lock, independent of the controller's lifetime run lock.
 type decision struct {
 	ID, From, Question string
 	Created, Deadline  time.Time
@@ -78,8 +76,6 @@ func (j *Job) resolvePending(ctx context.Context, id, reason string) error {
 	})
 }
 
-// Publish only IDs via the hook. Worker text is data for Chef to inspect,
-// never shell input or instructions in a system reminder.
 func (j *Job) wakeQuestions(ctx context.Context) ([]string, error) {
 	ds, e := j.decisions()
 	if e != nil || !slices.ContainsFunc(ds, func(d decision) bool { return d.pending() && !d.Notified }) {
@@ -126,7 +122,6 @@ func (j *Job) printDecisions(all bool) error {
 
 func workerName(i int) string { return fmt.Sprintf("worker-%d", i+1) }
 
-// Follow the same ordered dependency graph used by the scheduler.
 func (j *Job) recipients(from, share string) ([]string, error) {
 	names := []string{}
 	if j.Plan.Design != "" {
@@ -217,7 +212,6 @@ func answerQuestion(ctx context.Context, id, qid, share string, in io.Reader) er
 	})
 }
 
-// Yield only the scheduling permit. Keep the pane, checkout and draft intact.
 func (j *Job) consult(ctx context.Context, role, question string) (err error) {
 	if strings.TrimSpace(question) == "" || len(question) > 16384 {
 		return errors.New("empty or oversized Chef question")
@@ -352,8 +346,6 @@ func (j *Job) agent(ctx context.Context, dir, name, provider, effort, prompt, sc
 		if status != "PASS" || role == "" {
 			return nil
 		}
-		// Never type over a working agent. Deliver shared decisions received
-		// during this turn at its next idle handoff, before accepting PASS.
 		latest, e := j.directions(role)
 		if e != nil {
 			return e

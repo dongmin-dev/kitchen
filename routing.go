@@ -23,8 +23,6 @@ func (j *Job) fixOwner(ctx context.Context, f Report) int {
 			files, e := git(ctx, j.Repo, "diff", "--name-only", "-z", sha+"^", sha)
 			if e == nil {
 				paths := strings.Split(strings.TrimSuffix(files, "\x00"), "\x00")
-				// Restoring a previous tree or scaffolding an entire repository should
-				// not take precedence over the worker who changed the specific module.
 				matches := 0
 				for _, path := range paths {
 					if len(path) > 1 && strings.Contains(f.Detail, path) {
@@ -80,8 +78,6 @@ func (j *Job) repair(ctx context.Context, failures []Report) error {
 	return nil
 }
 
-// Screens are always required on the final publishable revision. A failing
-// review or automated check cannot justify another simulator or Figma run.
 func (j *Job) inspect(ctx context.Context) []Report {
 	var core, ui []check
 	for _, c := range j.checks() {

@@ -1,6 +1,5 @@
 #!/bin/bash
 set -euo pipefail
-# macOS pseudo-terminal test. Run from the source directory after building.
 bin="${KITCHEN_TEST_BINARY:-$PWD/kitchen}"
 test -x "$bin"
 d="$(mktemp -d "${TMPDIR:-/tmp}/chef.XXXXXX")"

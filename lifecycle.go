@@ -27,7 +27,7 @@ func (j *Job) releaseTree(ctx context.Context, dir string) {
 			return
 		}
 	}
-	if _, e := git(ctx, j.Repo, "worktree", "remove", dir); e != nil {
+	if e := j.worktree(ctx, "remove", dir); e != nil {
 		fmt.Println("Retained checkout:", dir, e)
 	}
 }

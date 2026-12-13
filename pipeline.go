@@ -42,8 +42,12 @@ func resourceLock(ctx context.Context, name string) (*os.File, error) {
 	if e != nil {
 		return nil, e
 	}
+	return takeLock(ctx, f, time.Second)
+}
+
+func takeLock(ctx context.Context, f *os.File, retry time.Duration) (*os.File, error) {
 	for {
-		e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		e := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if e == nil {
 			return f, nil
 		}
@@ -55,7 +59,7 @@ func resourceLock(ctx context.Context, name string) (*os.File, error) {
 		case <-ctx.Done():
 			f.Close()
 			return nil, ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(retry):
 		}
 	}
 }

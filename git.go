@@ -51,6 +51,29 @@ func remoteBase(ctx context.Context, repo string) (string, string, error) {
 	sha, e := git(ctx, repo, "rev-parse", "--verify", fields[3]+"^{commit}")
 	return strings.TrimPrefix(fields[1], "refs/heads/"), sha, e
 }
+
+// Git can enumerate a sibling while its commondir is only partially
+// initialized. Serialize registry edits on the shared directory inode,
+// including controllers launched from different linked checkouts. The
+// lock is released before any worker, build or check starts.
+func (j *Job) worktree(ctx context.Context, args ...string) error {
+	common, err := git(ctx, j.Repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(common)
+	if err != nil {
+		return err
+	}
+	lock, err := takeLock(ctx, f, 25*time.Millisecond)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	_, err = git(ctx, j.Repo, append([]string{"worktree"}, args...)...)
+	return err
+}
+
 func (j *Job) tree(ctx context.Context, label, sha string) (string, error) {
 	parent := j.path("trees")
 	if e := os.MkdirAll(parent, 0700); e != nil {
@@ -60,7 +83,8 @@ func (j *Job) tree(ctx context.Context, label, sha string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	if _, e = git(ctx, j.Repo, "worktree", "add", "--detach", dir, sha); e != nil {
+	if e = j.worktree(ctx, "add", "--detach", dir, sha); e != nil {
+		_ = os.Remove(dir) // only an empty, unregistered placeholder
 		return "", e
 	}
 	return dir, nil
@@ -327,11 +351,11 @@ func (j *Job) cleanup(ctx context.Context, discard, purge bool) error {
 				continue
 			}
 			dir := filepath.Join(j.path("trees"), d.Name())
-			args := []string{"worktree", "remove"}
+			args := []string{"remove"}
 			if discard {
 				args = append(args, "--force")
 			}
-			if _, e = git(ctx, j.Repo, append(args, dir)...); e != nil {
+			if e = j.worktree(ctx, append(args, dir)...); e != nil {
 				if er := os.Remove(dir); er != nil && !os.IsNotExist(er) {
 					errs = append(errs, e)
 				}

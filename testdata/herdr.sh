@@ -82,7 +82,8 @@ case "$prompt" in
       test "$agent" = claude
       test ! -e .git
       test ! -e README
-      case "$PWD" in "$KITCHEN_STATE_DIR"/*/trees/designer) ;; *) exit 50 ;; esac ;;
+      state_dir=$(cd "$KITCHEN_STATE_DIR" && pwd -P)
+      case "$(pwd -P)" in "$state_dir"/*/trees/designer) ;; *) exit 50 ;; esac ;;
   esac
   echo designer >> "$TRACE"
   reply='{"status":"PASS","url":"https://www.figma.com/design/fixture/UI","detail":"grid","frames":["1:2"]}'

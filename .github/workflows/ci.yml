@@ -1,13 +1,33 @@
 name: ci
+
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
+
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - run: brew install shellcheck
-      - run: shellcheck -S warning bin/kitchen test/run.sh test/stubs/*
-      - run: /bin/bash test/run.sh
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Check Go and shell sources
+        run: |
+          test -z "$(gofmt -l *.go)"
+          go vet ./...
+          command -v shellcheck || brew install shellcheck
+          shellcheck -S warning builder.sh testdata/*.sh
+      - name: Run controller tests with the race detector
+        run: go test -race -count=1 -timeout 10m ./...
+      - name: Build and check two interactive runs with simulated agents
+        run: |
+          go build -trimpath -o kitchen .
+          ./kitchen --version
+          bash testdata/decisions.sh

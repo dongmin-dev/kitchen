@@ -1,114 +1,126 @@
-# kitchen
+# Kitchen 2.0
 
-A small tool that runs a team of coding agents inside [Herdr](https://github.com/herdrdev/herdr):
-a Claude Fable orchestrator that plans and delegates, Claude Opus workers that write the
-code, and Codex as an independent reviewer and tester.
+Run `kitchen` in a [Herdr](https://github.com/herdrdev/herdr) pane. Talk to Chef, the Claude Code orchestrator, and watch Claude Code and Codex work in their own interactive panes. A Go controller schedules tasks, integrates commits, runs checks and opens a pull request after all required checks pass.
 
-Each agent's role is part of the command that starts it, so the workflow is the same in
-every project and nothing has to be repeated in prompts or in `CLAUDE.md`.
+[한국어 사용 설명서](README.ko.md) | [Releases](https://github.com/dongmin-dev/kitchen/releases) | [Original shell implementation](https://github.com/dongmin-dev/kitchen/tree/1.0.0)
 
-## How it works
+> **Full access.** Kitchen starts Claude Code with `--dangerously-skip-permissions` and Codex with `--dangerously-bypass-approvals-and-sandbox`. Worktrees separate files. Agents still have access to your account, network and installed tools. Run Kitchen only on trusted repositories and hosts. A local run can still use online models and change Figma files.
 
-`chef` starts the orchestrator in the current project. It has no subagents, no
-file-editing tools, and no MCP tools; the only way it can act is the `kitchen` command:
+## Install on Apple Silicon
 
-| Command | What it does |
-|---|---|
-| `kitchen worker <name> <branch> [medium\|high] [--repo <path>] [--sim]` | New git worktree and branch (an existing branch is continued), Opus worker started in a new pane |
-| `kitchen designer <name> [medium\|high]` | Opus designer for Figma work in the current folder |
-| `kitchen tell <name> "<instruction>"` | Send a prompt to a worker or designer |
-| `kitchen wait <name>` | Wait until the agent stops working, print its state |
-| `kitchen check <worker>` | Codex review against the base branch, then a Codex tester that runs the test suite and walks the user flow (web with Playwright, iOS in a simulator); prints the verdict and a short test card |
-| `kitchen sim` | For the tester: the id of this worktree's iOS simulator, created and booted on first use |
-| `kitchen app` | For the tester: the iOS Simulator app of an Expo project with this worktree's JavaScript in it. The native part is built once per fingerprint, on the second machine when there is one |
-| `kitchen build [--out <path>] <command>` | For workers and the tester: runs a build command for this worktree (uncommitted files included) on the second machine when there is one: `xcodebuild ...` for iOS and macOS, or any other, such as `npm run build:mac` for Electron, whose `--out` paths are brought back |
-| `kitchen keychain <identity.p12>` | On the machine that builds, once: makes the keychain that builds sign with |
-| `kitchen tail <name> [lines]` | The agent's last message (first lines of it) |
-| `kitchen list` | Workers and their current state |
-| `kitchen done <name> [--force]` | After the pull request is merged: close the panes, remove the worktree and the branch |
-| `kitchen conf` | The settings in force for this project and the file each comes from |
-| `kitchen doctor` | Check that everything kitchen needs is installed |
+Use Herdr 0.9.5 or later, Git with an author identity, and authenticated Claude Code and Codex CLIs. The download below uses the GitHub CLI. Publishing also requires an authenticated `gh` and write access to the repository's GitHub origin.
 
-The loop the orchestrator follows is in [`roles/orchestrator.md`](roles/orchestrator.md):
-plan, start workers in parallel, wait, check, send findings back, and stop when a
-decision is needed or the pull requests are ready. Agents never merge; you do.
+Start with a free installation path. Keep old work until you have saved any local changes. Version 2 starts new jobs and does not import 1.x sessions.
 
-In Herdr a project takes two workspaces next to the orchestrator's own:
-`<project> workers`, with one pane per worker or designer, and `<project> checks`, with
-one pane per worker where its reviews and tests run. Panes are labelled with the worker's
-name and tiled automatically; `<project>` is the folder `chef` was started in.
+```sh
+(
+  set -eu
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  cd "$dir"
+  gh release download 2.0.0 --repo dongmin-dev/kitchen \
+    --pattern kitchen-2.0.0-macos-arm64.zip --pattern SHA256SUMS
+  shasum -a 256 -c SHA256SUMS
+  unzip -q kitchen-2.0.0-macos-arm64.zip
+  mkdir -p "$HOME/Agents" "$HOME/.local/bin"
+  mkdir "$HOME/Agents/kitchen"
+  cp -R kitchen/. "$HOME/Agents/kitchen/"
+  ln -s "$HOME/Agents/kitchen/kitchen" "$HOME/.local/bin/kitchen"
+)
+export PATH="$HOME/.local/bin:$PATH"
+kitchen --version
+```
 
-`kitchen check` checks a commit once: running it again for the same commit prints the
-stored result.
+Keep `~/.local/bin` in your shell's PATH. The release includes a Go executable, the optional Herdr board manifest, documentation and license. The binary is ad hoc signed. You can also build from source.
 
-Every agent runs without permission prompts. kitchen passes the flags for that itself.
+## Start a run
 
-## Files
+From a trusted Git repository with at least one commit, run these commands in a fresh Herdr pane.
 
-- `kitchen.zsh` defines `chef` and puts `bin/` on the `PATH`.
-- `kitchen.conf` holds the default of every setting (models, effort levels, limits).
-  Change a setting in `~/.kitchen/conf` (this machine) or in
-  `~/.kitchen/projects/<project>.conf` (one project; the name is the folder `chef` is
-  started in), never in `kitchen.conf` itself. The project file wins over the machine
-  file, which wins over the defaults. `kitchen conf` prints the values in force.
-- `roles/*.md` are the instructions each agent starts with.
-- `bin/kitchen` is the command.
-- Runtime data lives outside this folder in `~/.kitchen/`: worktrees, worker records,
-  and one shared notes file per project that is linked into every worktree as
-  `.kitchen/notes.md`.
+```sh
+kitchen doctor
+kitchen
+```
 
-## Install
+Discuss the goal with Chef. For example, ask Chef to add a keyboard shortcut, cover focus behavior with tests and verify it in a browser. If you want a particular Figma file, give Chef its link and the scope of permitted changes. Chef plans the work and chooses which checks apply.
 
-Requires `git`, `jq`, `gh` (logged in), `herdr`, `claude`, and `codex`.
+| Command | Result |
+| --- | --- |
+| `kitchen` | Start Chef. Published work starts from the remote default branch and goes to a new PR. |
+| `kitchen --local` | Start from committed HEAD and keep the verified result on a local `kitchen/<id>` branch. |
+| `kitchen --test 'npm ci && npm test'` | Require a shell command to succeed in an isolated checkout. |
+| `kitchen board` | Watch runs without installing a plugin. |
+| `kitchen status <id>` | Inspect tasks, pending questions, receipts, checks and recovery state. |
+| `kitchen questions <id>` | Inspect questions, answers, recipients and acknowledgment times. |
+| `kitchen stop <id>` | Stop the controller and preserve recoverable work. |
+| `kitchen resume --detach <id>` | Continue a stopped or blocked job after resolving its blocker. |
+| `kitchen clean <id>` | Remove completed worktrees. Add `--purge` to remove the run's records too. |
 
-    git clone https://github.com/dongmin-dev/kitchen.git ~/Agents/kitchen
-    echo 'source ~/Agents/kitchen/kitchen.zsh' >> ~/.zshrc
+The controller never merges a PR. Keep Herdr and the Chef session open for questions and completion notices. Agent panes can require independent login, trust or OS permission setup. Kitchen does not answer those dialogs.
 
-Open a new shell, start `herdr`, and run `kitchen doctor` inside it.
+## What runs
 
-Optional, for testing iOS apps (native or Expo): Xcode with an iOS simulator runtime,
-selected with `sudo xcode-select -s /Applications/Xcode.app`, and
-`npm install -g agent-device`. Each worker gets its own simulator; `SIM_MAX` in
-`kitchen.conf` limits how many run at once.
+1. Chef defines responsibilities, dependencies, contracts and acceptance criteria. Independent tasks run concurrently in detached Git worktrees. Workers can ask Chef about consequential decisions. Only the asking worker yields its slot.
+2. Chef's answer reaches the requester and downstream workers. Chef can include other affected workers and the designer. A busy agent receives updates at its next handoff. Completed recipients recheck the integrated revision before verification. The controller requires explicit acknowledgment of each assigned decision.
+3. Cross-provider code reviews and automated tests run first. Required web, iOS and macOS journeys run after those pass. Each UI check requires screenshot evidence. With Figma, the designer compares screenshots with the actual frames. Build products for automated tests are disposable. Reports and diagnostics stay with the run.
+4. Reproducible failures return to the responsible worker for up to three correction rounds by default. Missing evidence, blocked checks and tool errors stop publication. A moving remote base triggers reintegration and new checks.
 
-Optional, a second machine for workers: install kitchen there the same way, save it in
-Herdr on the first machine (`herdr machine add <ssh name>`), and write
-`REMOTE=true` and `REMOTE_HOST=<ssh name>` to `~/.kitchen/conf` on the first machine
-(`REMOTE=false` turns it off again; workers already there keep working). The first four
-workers (`LOCAL_MAX`) still run on the first machine; further ones go to the second,
-and all show up in the one Herdr window. Reviews, tests, and
-workers started with `--sim` stay on the first machine. The second machine clones each
-repository into `~/.kitchen/repos/`; open each clone once with `claude` there to accept
-the trust dialog.
+Chef defaults to `claude-mythos-5-2`. Workers use `claude-opus-5-5` and `gpt-6.3-astra`. Choose models available to your account with `--chef-model`, `--claude-model` and `--codex-model`. Run `kitchen chef -h` for all options.
 
-With a second machine, every app is built there: iOS and macOS apps and their tests
-with `kitchen build xcodebuild`, Electron and other apps with `kitchen build --out`,
-Expo apps with `kitchen app`. Agents are told never to build an app in a worktree. The
-first machine only installs and runs what comes back.
+For Figma jobs, enable the Figma tools in Claude Code. Web checks use Playwright. iOS checks require Xcode, an available iOS runtime and `agent-device`. Kitchen creates a dedicated simulator and checks its name and UDID before deletion. Mac checks prefer Computer Use and can use `agent-device` if available. UI judgments depend on agent access and the supplied acceptance criteria.
 
-A build that signs with a real identity needs one more step on the second machine,
-once per identity. Over SSH the login keychain is locked, and `codesign` fails with
-`errSecInternalComponent`. In Keychain Access there, export the identity (My
-Certificates, right-click, Export) as a `.p12` file with a password, then run
-`kitchen keychain <file.p12>` and delete the file. It makes `~/.kitchen/build.keychain-db`
-with a random password beside it, which every build unlocks. The second machine needs Xcode, and for Expo apps Node and
-CocoaPods, in the shell that `ssh <name> 'zsh -lc ...'` starts (for a
-Node from nvm and an Xcode not chosen with `xcode-select`, put the nvm lines and
-`export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` in `~/.zprofile`
-there). `BUILD_DIR` in its `~/.kitchen/conf` moves the build folders to another disk.
+## Optional SSH builder
 
-Open each repository once with `claude` and accept the trust dialog. Worktrees of a
-trusted repository start without asking.
+Kitchen runs agents and simulators locally. It can send an archive of committed source to a trusted SSH host for Expo iOS builds or a custom command. The target needs a working noninteractive SSH login, a verified host key and the project toolchain. The client embeds the builder script. A second Kitchen installation is unnecessary.
 
-`kitchen doctor` also reports whether the repository you are in, or the repositories
-directly inside the current folder, are trusted.
+For a builder called `mac-mini`, mount the intended external drive at `/Volumes/SSD`. On the builder, verify the device and initialize a fresh build root.
 
-Why kitchen works this way is in [docs/design.md](docs/design.md). What it relies on in
-Herdr, Claude Code, and Codex is in [docs/tool-contracts.md](docs/tool-contracts.md).
+```sh
+(
+  set -eu
+  umask 077
+  volume=/Volumes/SSD
+  test ! -L "$volume"
+  info=$(diskutil info -plist "$volume")
+  field() { printf '%s\n' "$info" | plutil -extract "$1" raw -o - -; }
+  test "$(field MountPoint)" = "$volume"
+  uuid=$(field VolumeUUID)
+  test -n "$uuid"
+  mkdir -p "$HOME/.kitchen"
+  test ! -e "$HOME/.kitchen/build-volume"
+  base="$volume/kitchen-build"
+  mkdir "$base"
+  for name in work tmp artifacts derived-data npm cocoapods swiftpm; do
+    mkdir "$base/$name"
+  done
+  printf '%s\n' "$uuid" > "$HOME/.kitchen/build-volume"
+)
+```
 
-Update with `git -C ~/Agents/kitchen pull`. Remove by deleting the folder and the
-`source` line.
+Set your SSH alias once on the client.
 
-## License
+```sh
+mkdir -p -m 700 "$HOME/.kitchen"
+printf '%s\n' mac-mini > "$HOME/.kitchen/build-host"
+kitchen doctor
+kitchen cache
+kitchen build --out dist -- sh -c 'npm ci && npm run build'
+```
 
-[MIT](LICENSE)
+The SSD builder checks the mount, volume UUID and free space, and serializes builds. It removes per-run source and products on success or command failure. Reusable caches live under the build root. A custom command must honor the provided paths. See [the detailed guide](README.ko.md) for cache management, Expo requirements and recovery.
+
+Job state under `~/.kitchen` can contain private instructions, screenshots and logs. Store it outside repositories. Review outputs before sharing them.
+
+## Build and test
+
+Go 1.24 or newer is required. Tests use disposable repositories and simulated CLIs. The terminal and simulator tests below target macOS.
+
+```sh
+go vet ./...
+go test -race ./...
+go build -trimpath -o kitchen .
+bash testdata/decisions.sh
+KITCHEN_TEST_SIM=1 go test -count=1 -run '^TestManagedSimulator$'
+```
+
+The last command creates, boots and removes a real simulator. See [LICENSE](LICENSE).

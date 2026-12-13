@@ -1,5 +1,4 @@
 #!/bin/sh
-# This fixture never forwards to a real Herdr session or model.
 set -eu
 printf '%s\n' "$*" >> "$TRACE.herdr"
 store="$TRACE.panes"
@@ -52,8 +51,6 @@ case "$1 $2" in
  *) exit 29 ;;
 esac
 reply='{"status":"PASS","detail":"fixture evidence"}'
-# Hold only the requested turns. A continuation must have a new result
-# path, the original checkout, and a decision scoped to this role.
 case "${MODE:-}:$3" in
  consult:k-worker-1-*|pair:k-worker-[12]-*|late*:k-worker-2-*|pause:k-worker-1-*|askdesign:k-designer-*)
    case "$prompt" in

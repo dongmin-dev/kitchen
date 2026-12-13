@@ -62,7 +62,6 @@ func decode(b []byte, v any) error {
 	return nil
 }
 
-// Do not leave a test server or a CLI wrapper running when a run is cancelled.
 func process(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = dir

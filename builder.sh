@@ -1,5 +1,4 @@
 #!/bin/sh
-# Embedded in the client. The SSH machine does not need a Kitchen executable.
 set -eu
 umask 077
 config="$HOME/.kitchen/build-volume"

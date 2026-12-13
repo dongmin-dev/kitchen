@@ -1,126 +1,233 @@
-# Kitchen 2.0
+<div align="center">
 
-Run `kitchen` in a [Herdr](https://github.com/herdrdev/herdr) pane. Talk to Chef, the Claude Code orchestrator, and watch Claude Code and Codex work in their own interactive panes. A Go controller schedules tasks, integrates commits, runs checks and opens a pull request after all required checks pass.
+# Kitchen
 
-[한국어 사용 설명서](README.ko.md) | [Releases](https://github.com/dongmin-dev/kitchen/releases) | [Original shell implementation](https://github.com/dongmin-dev/kitchen/tree/1.0.0)
+**Run a team of coding agents in [Herdr](https://github.com/herdrdev/herdr).**<br>
+You talk to one agent. A team plans, builds, reviews and tests. You get one pull request.
 
-> **Full access.** Kitchen starts Claude Code with `--dangerously-skip-permissions` and Codex with `--dangerously-bypass-approvals-and-sandbox`. Worktrees separate files. Agents still have access to your account, network and installed tools. Run Kitchen only on trusted repositories and hosts. A local run can still use online models and change Figma files.
+[![CI](https://github.com/dongmin-dev/kitchen/actions/workflows/ci.yml/badge.svg)](https://github.com/dongmin-dev/kitchen/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/dongmin-dev/kitchen)](https://github.com/dongmin-dev/kitchen/releases/latest)
+[![Go](https://img.shields.io/github/go-mod/go-version/dongmin-dev/kitchen)](go.mod)
+[![License](https://img.shields.io/github/license/dongmin-dev/kitchen)](LICENSE)
 
-## Install on Apple Silicon
+[Quick start](#quick-start) · [How it works](#how-it-works) · [Commands](#commands) · [Options](#options) · [Going further](#going-further)
 
-Use Herdr 0.9.5 or later, Git with an author identity, and authenticated Claude Code and Codex CLIs. The download below uses the GitHub CLI. Publishing also requires an authenticated `gh` and write access to the repository's GitHub origin.
+</div>
 
-Start with a free installation path. Keep old work until you have saved any local changes. Version 2 starts new jobs and does not import 1.x sessions.
+## Why Kitchen
 
-```sh
-(
-  set -eu
-  dir=$(mktemp -d)
-  trap 'rm -rf "$dir"' EXIT
-  cd "$dir"
-  gh release download 2.0.0 --repo dongmin-dev/kitchen \
-    --pattern kitchen-2.0.0-macos-arm64.zip --pattern SHA256SUMS
-  shasum -a 256 -c SHA256SUMS
-  unzip -q kitchen-2.0.0-macos-arm64.zip
-  mkdir -p "$HOME/Agents" "$HOME/.local/bin"
-  mkdir "$HOME/Agents/kitchen"
-  cp -R kitchen/. "$HOME/Agents/kitchen/"
-  ln -s "$HOME/Agents/kitchen/kitchen" "$HOME/.local/bin/kitchen"
-)
-export PATH="$HOME/.local/bin:$PATH"
-kitchen --version
+A strong model is good at planning and judging, but it is expensive, and its context fills up when the same session also writes the code and reads every diff. A model that reviews its own work also tends to agree with itself.
+
+Kitchen splits the job across a team:
+
+- **You talk only to Chef.** Chef is a Claude Code session that plans the work and reports back. It does not write the code.
+- **Workers build in parallel.** Claude Code and Codex each take a task in their own Git worktree and Herdr pane, where you can watch them.
+- **The other vendor reviews.** Codex reviews what Claude wrote, and Claude reviews what Codex wrote.
+- **Nothing is published until it passes.** Review, tests and UI checks all have to pass before a pull request opens.
+- **You merge.** Kitchen never merges a pull request, force-pushes, or pushes to your default branch.
+
+## How it works
+
+```mermaid
+flowchart LR
+    you([You]) <--> chef[Chef]
+    chef --> workers[Workers<br/>Claude Code + Codex]
+    chef -.-> designer[Designer<br/>Figma]
+    designer -.-> workers
+    workers --> integrate[Integrate]
+    integrate --> checks{Checks}
+    checks -- fail --> fix[Fix round]
+    fix --> checks
+    checks -- pass --> pr([Pull request])
 ```
 
-Keep `~/.local/bin` in your shell's PATH. The release includes a Go executable, the optional Herdr board manifest, documentation and license. The binary is ad hoc signed. You can also build from source.
+1. **Plan.** Chef reads the repository and splits your goal into tasks with dependencies and file ownership.
+2. **Build.** Up to four workers run at once. A worker that needs a technical decision asks Chef. Chef asks you only when the decision is yours to make.
+3. **Check.** The task commits are merged into one branch and checked in order:
 
-## Start a run
+   | Check | Run by | What it does |
+   | --- | --- | --- |
+   | Review | The other provider | Reviews the full diff for defects and missed requirements |
+   | Tests | Codex | Runs the project's tests, or your `--test` command, whose exit code decides |
+   | UI | Codex | Walks the planned journeys on web, iOS or macOS and saves screenshots |
+   | Design | Designer | Compares the screenshots with the Figma frames |
 
-From a trusted Git repository with at least one commit, run these commands in a fresh Herdr pane.
+4. **Fix or publish.** A failed check goes back to the worker that owns the code, for up to three rounds. When everything passes, Kitchen pushes `kitchen/<run-id>` and opens a pull request. A check that could not run stops the run so you can fix the cause and `kitchen resume`.
+
+| Role | Default model |
+| --- | --- |
+| Chef | `claude-mythos-5-2` |
+| Workers and reviewers | `claude-opus-5-5` and `gpt-6.3-astra` |
+| Tester and UI checks | `gpt-6.3-astra` |
+| Designer | `claude-opus-5-5` |
+
+## Quick start
+
+**You need** macOS on Apple Silicon, [Herdr](https://github.com/herdrdev/herdr) 0.9.5 or later, Git with an author identity, and the `claude`, `codex` and `gh` CLIs, each logged in.
+
+**Install** the latest release:
+
+```sh
+cd "$(mktemp -d)"
+gh release download --repo dongmin-dev/kitchen \
+  --pattern 'kitchen-*-macos-arm64.zip' --pattern SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+unzip -q kitchen-*-macos-arm64.zip
+mkdir -p ~/Agents ~/.local/bin
+mv kitchen ~/Agents/kitchen
+ln -s ~/Agents/kitchen/kitchen ~/.local/bin/kitchen
+```
+
+Keep `~/.local/bin` on your `PATH`.
+
+**Run** it from a Herdr pane, inside a Git repository that has at least one commit:
 
 ```sh
 kitchen doctor
 kitchen
 ```
 
-Discuss the goal with Chef. For example, ask Chef to add a keyboard shortcut, cover focus behavior with tests and verify it in a browser. If you want a particular Figma file, give Chef its link and the scope of permitted changes. Chef plans the work and chooses which checks apply.
+Then tell Chef what you want, for example:
 
-| Command | Result |
+> Add a dark mode toggle to the settings screen, save the choice, and cover it with tests.
+
+> [!WARNING]
+> Kitchen starts Claude Code with `--dangerously-skip-permissions` and Codex with `--dangerously-bypass-approvals-and-sandbox`. Agents can do anything your account can do. Use Kitchen on repositories and machines you trust.
+
+> [!TIP]
+> `kitchen --local` starts from your current `HEAD` and leaves the result on a local `kitchen/<run-id>` branch, with no push and no pull request.
+
+## Commands
+
+| Command | What it does |
 | --- | --- |
-| `kitchen` | Start Chef. Published work starts from the remote default branch and goes to a new PR. |
-| `kitchen --local` | Start from committed HEAD and keep the verified result on a local `kitchen/<id>` branch. |
-| `kitchen --test 'npm ci && npm test'` | Require a shell command to succeed in an isolated checkout. |
-| `kitchen board` | Watch runs without installing a plugin. |
-| `kitchen status <id>` | Inspect tasks, pending questions, receipts, checks and recovery state. |
-| `kitchen questions <id>` | Inspect questions, answers, recipients and acknowledgment times. |
-| `kitchen stop <id>` | Stop the controller and preserve recoverable work. |
-| `kitchen resume --detach <id>` | Continue a stopped or blocked job after resolving its blocker. |
-| `kitchen clean <id>` | Remove completed worktrees. Add `--purge` to remove the run's records too. |
+| `kitchen [options] [goal]` | Start Chef in this pane |
+| `kitchen status [id]` | List runs, or show one run with its tasks, checks and questions |
+| `kitchen board [id]` | The same view, refreshed every two seconds |
+| `kitchen focus <id> <role>` | Jump to an agent's pane, for example `worker-2` |
+| `kitchen questions <id>` | Show what workers asked and what Chef decided |
+| `kitchen stop <id>` | Cancel a run and keep its work |
+| `kitchen resume --detach <id>` | Continue a stopped or blocked run |
+| `kitchen clean <id>` | Remove the worktrees and panes of a finished run |
+| `kitchen build --out <path> -- <command>` | Build the committed `HEAD`, here or on an SSH builder |
+| `kitchen doctor` | Check tools, logins and the optional builder |
 
-The controller never merges a PR. Keep Herdr and the Chef session open for questions and completion notices. Agent panes can require independent login, trust or OS permission setup. Kitchen does not answer those dialogs.
+Chef runs most of these for you. Ask it about progress and it will check.
 
-## What runs
+## Options
 
-1. Chef defines responsibilities, dependencies, contracts and acceptance criteria. Independent tasks run concurrently in detached Git worktrees. Workers can ask Chef about consequential decisions. Only the asking worker yields its slot.
-2. Chef's answer reaches the requester and downstream workers. Chef can include other affected workers and the designer. A busy agent receives updates at its next handoff. Completed recipients recheck the integrated revision before verification. The controller requires explicit acknowledgment of each assigned decision.
-3. Cross-provider code reviews and automated tests run first. Required web, iOS and macOS journeys run after those pass. Each UI check requires screenshot evidence. With Figma, the designer compares screenshots with the actual frames. Build products for automated tests are disposable. Reports and diagnostics stay with the run.
-4. Reproducible failures return to the responsible worker for up to three correction rounds by default. Missing evidence, blocked checks and tool errors stop publication. A moving remote base triggers reintegration and new checks.
+Options go before the goal: `kitchen --local --test 'npm ci && npm test' "fix the login redirect"`.
 
-Chef defaults to `claude-mythos-5-2`. Workers use `claude-opus-5-5` and `gpt-6.3-astra`. Choose models available to your account with `--chef-model`, `--claude-model` and `--codex-model`. Run `kitchen chef -h` for all options.
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--local` | off | Work from `HEAD` and never publish |
+| `--test <command>` | none | A shell command that must exit 0 in a clean checkout |
+| `--ui <list>` | planned by Chef | Extra required UI checks: `web`, `ios`, `macos` |
+| `--figma` | off | Require a Figma design and a visual comparison |
+| `--workers <policy>` | `mixed` | `mixed`, `claude` or `codex` |
+| `--jobs <n>` | `4` | Workers or checks running at once, 1 to 8 |
+| `--fixes <n>` | `3` | Automatic fix rounds, 0 to 10 |
+| `--minutes <n>` | `45` | Time limit for one agent turn, test or question |
+| `--build-host <host>` | `~/.kitchen/build-host` | SSH builder for Expo iOS builds |
+| `--chef-model`, `--claude-model`, `--codex-model` | see above | Also `KITCHEN_CHEF`, `KITCHEN_CLAUDE`, `KITCHEN_CODEX` |
 
-For Figma jobs, enable the Figma tools in Claude Code. Web checks use Playwright. iOS checks require Xcode, an available iOS runtime and `agent-device`. Kitchen creates a dedicated simulator and checks its name and UDID before deletion. Mac checks prefer Computer Use and can use `agent-device` if available. UI judgments depend on agent access and the supplied acceptance criteria.
+Run records, logs and screenshots are kept in `~/.kitchen/<run-id>/`. Set `KITCHEN_STATE_DIR` to move them.
 
-## Optional SSH builder
+## Going further
 
-Kitchen runs agents and simulators locally. It can send an archive of committed source to a trusted SSH host for Expo iOS builds or a custom command. The target needs a working noninteractive SSH login, a verified host key and the project toolchain. The client embeds the builder script. A second Kitchen installation is unnecessary.
+<details>
+<summary><b>UI checks and Figma</b></summary>
 
-For a builder called `mac-mini`, mount the intended external drive at `/Volumes/SSD`. On the builder, verify the device and initialize a fresh build root.
+<br>
+
+| Platform | Needs |
+| --- | --- |
+| Web | Playwright available to Codex |
+| iOS | Xcode with an iOS runtime, and `agent-device` |
+| macOS | Computer Use, or `agent-device` |
+| Figma | The Figma tools enabled in Claude Code |
+
+- Chef decides which platforms a request touches. Every UI check must produce a screenshot to pass.
+- For iOS, Kitchen creates a simulator for the run and deletes it afterwards. The device is an iPhone 17 unless you set `KITCHEN_SIM_DEVICE`.
+- For Expo apps, Kitchen builds the native app once per fingerprint and repacks the JavaScript for each commit. The project needs npm and a committed `package-lock.json` at its root.
+- Chef brings in the Designer for new interfaces and visual redesigns unless you tell it not to. Give Chef a Figma link to work in an existing file. Without one, the Designer creates a new file.
+
+</details>
+
+<details>
+<summary><b>Stopping, resuming and cleaning up</b></summary>
+
+<br>
+
+- `kitchen stop <id>` cancels a run. Finished task commits are kept, and the merged work stays on the local branch `kitchen-recovery/<id>` until it is published.
+- `kitchen resume --detach <id>` continues from the last checkpoint. Reviews and tests that already passed for the same commit are reused. UI checks always run again.
+- `kitchen resume --detach --extra-fixes 1 <id>` gives a run that used up its fix rounds one more, up to 10 in total.
+- `kitchen resume --detach --retry-missing <id>` reassigns a task whose agent went idle without handing anything back.
+- `kitchen clean <id>` cleans up a finished run and keeps its branch, pull request and records. Add `--discard` to throw away an unfinished run, including uncommitted work, and `--purge` to delete the records too.
+
+</details>
+
+<details>
+<summary><b>Building on a second Mac over SSH</b></summary>
+
+<br>
+
+Agents and simulators always run on your machine. Expo iOS builds and `kitchen build` can run on another Mac that you reach over SSH without a password. Nothing has to be installed there except the project's toolchain.
 
 ```sh
-(
-  set -eu
-  umask 077
-  volume=/Volumes/SSD
-  test ! -L "$volume"
-  info=$(diskutil info -plist "$volume")
-  field() { printf '%s\n' "$info" | plutil -extract "$1" raw -o - -; }
-  test "$(field MountPoint)" = "$volume"
-  uuid=$(field VolumeUUID)
-  test -n "$uuid"
-  mkdir -p "$HOME/.kitchen"
-  test ! -e "$HOME/.kitchen/build-volume"
-  base="$volume/kitchen-build"
-  mkdir "$base"
-  for name in work tmp artifacts derived-data npm cocoapods swiftpm; do
-    mkdir "$base/$name"
-  done
-  printf '%s\n' "$uuid" > "$HOME/.kitchen/build-volume"
-)
-```
-
-Set your SSH alias once on the client.
-
-```sh
-mkdir -p -m 700 "$HOME/.kitchen"
-printf '%s\n' mac-mini > "$HOME/.kitchen/build-host"
+mkdir -p ~/.kitchen
+echo mac-mini > ~/.kitchen/build-host
 kitchen doctor
-kitchen cache
 kitchen build --out dist -- sh -c 'npm ci && npm run build'
 ```
 
-The SSD builder checks the mount, volume UUID and free space, and serializes builds. It removes per-run source and products on success or command failure. Reusable caches live under the build root. A custom command must honor the provided paths. See [the detailed guide](README.ko.md) for cache management, Expo requirements and recovery.
+Only the committed `HEAD` is sent, and the path given with `--out` comes back under `~/.kitchen/artifacts/`.
 
-Job state under `~/.kitchen` can contain private instructions, screenshots and logs. Store it outside repositories. Review outputs before sharing them.
+To keep builds and caches on an external drive, mount it at `/Volumes/SSD` on the builder and run this there once:
 
-## Build and test
+```sh
+base=/Volumes/SSD/kitchen-build
+mkdir -p "$base"/{work,tmp,artifacts,derived-data,npm,cocoapods,swiftpm} ~/.kitchen
+diskutil info -plist /Volumes/SSD | plutil -extract VolumeUUID raw -o - - > ~/.kitchen/build-volume
+```
 
-Go 1.24 or newer is required. Tests use disposable repositories and simulated CLIs. The terminal and simulator tests below target macOS.
+Kitchen then refuses to build unless that exact volume is mounted and has 10 GiB free. A builder named `mac-mini` always requires this setup. `kitchen cache` shows the cache sizes, and `kitchen cache --clear derived-data` empties one.
+
+</details>
+
+<details>
+<summary><b>Herdr board plugin</b></summary>
+
+<br>
+
+The release folder is also a Herdr plugin that shows the run list in its own tab:
+
+```sh
+herdr plugin link ~/Agents/kitchen
+herdr plugin pane open --plugin dongmin.kitchen --entrypoint board
+```
+
+</details>
+
+<details>
+<summary><b>Building from source</b></summary>
+
+<br>
+
+Go 1.24 or later is required. The tests use throwaway repositories and stand-in CLIs, so they call no models and open no pull requests.
 
 ```sh
 go vet ./...
 go test -race ./...
 go build -trimpath -o kitchen .
-bash testdata/decisions.sh
-KITCHEN_TEST_SIM=1 go test -count=1 -run '^TestManagedSimulator$'
 ```
 
-The last command creates, boots and removes a real simulator. See [LICENSE](LICENSE).
+</details>
+
+## History
+
+Kitchen 1.x was a shell script. It is kept at the [`1.0.0` tag](https://github.com/dongmin-dev/kitchen/tree/1.0.0). Version 2 does not import 1.x sessions.
+
+## License
+
+[MIT](LICENSE)

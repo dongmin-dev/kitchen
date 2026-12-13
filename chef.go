@@ -38,8 +38,6 @@ Use real IDs. Omit --share for requester and automatic dependents only. Add affe
 4. Answer progress questions via "$KITCHEN_CLI" status ID. If a user changes the scope, stop the active run using "$KITCHEN_CLI" stop ID, confirm interruption, then dispatch a revised plan covering the complete updated request. For a question or status check alone keep the original work running. Do not claim a past publication was undone.
 5. At the automatic fix limit inspect actual findings and assess scope, evidence and severity. Never reconstruct the app in another dispatch to bypass the limit. For a concrete, in-scope repair with a new strategy and remaining budget use clarify, then "$KITCHEN_CLI" resume --detach --extra-fixes 1 ID. Make at most one such extension autonomously, respect an explicit zero budget, and stop if the same finding recurs. Report the recovery branch. Do not bypass a required check. Use --retry-missing only if an idle agent was confirmed abandoned. On a blocker, inspect status, resolve setup where possible, then "$KITCHEN_CLI" resume --detach ID and monitor it. Do not blindly retry, approve trust dialogs, or tell a worker to wait for a reply. If a missing decision is essential, ask it here. For a blocked run, pass a clarification about the same task via a quoted heredoc on stdin to "$KITCHEN_CLI" clarify ID before resuming. It reaches the remaining workers and checks. This does not redo already completed work. Report system or tool approval requirements as such. If a revised plan is necessary use a new dispatch. On completion report the Figma URL if present, actual checks and the PR link or local branch. Do not merge. Remain available here for the user's next request.`
 
-// Keep the user's TTY, native conversation history and foreground process.
-// There is no one-shot planning model in the worker workspace.
 func openChef(ctx context.Context, c Config, goal string) error {
 	repo, e := git(ctx, ".", "rev-parse", "--show-toplevel")
 	if e != nil {
@@ -160,8 +158,6 @@ func waitForResult(ctx context.Context, id string, limit time.Duration) error {
 	}
 }
 
-// Attach an answer to future assignments. A completed worker's existing commit
-// remains immutable. A scope change belongs in a new plan.
 func clarify(id string, in io.Reader) error {
 	b, e := io.ReadAll(io.LimitReader(in, 16385))
 	if e != nil {

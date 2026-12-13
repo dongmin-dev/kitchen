@@ -17,8 +17,6 @@ import (
 
 var sshName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.@-]*$`)
 
-// Resolve a per-user SSH destination, never a repository-provided default.
-// A broken configuration must not silently move a build to another machine.
 func defaultBuildHost() (string, error) {
 	if value, ok := os.LookupEnv("KITCHEN_BUILD_HOST"); ok {
 		return value, nil
@@ -54,8 +52,6 @@ func buildCommand(ctx context.Context, dir, host string, args []string, out, des
 	for _, arg := range args {
 		words = append(words, quote(arg))
 	}
-	// Only the committed tree crosses the SSH boundary. No shell input from
-	// filenames, config, or the repository is interpolated into the runner.
 	script := `set -eu
 umask 077
 work=${TMPDIR:-/tmp}

@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// Only clean a detached worktree registered to this job. Git refuses
-// untracked or modified user files. Keep a failed checkout for inspection.
 func (j *Job) releaseTree(ctx context.Context, dir string) {
 	if filepath.Dir(dir) != j.path("trees") {
 		return
@@ -74,8 +72,6 @@ func (j *Job) releaseCheck(dir string) {
 	j.releaseTree(ctx, dir)
 }
 
-// Keep up to two implementation sessions warm plus the designer during
-// verification. Committed results stay reachable even after retiring a pane.
 func (j *Job) trimWorkers(ctx context.Context, final bool) {
 	ps := panels(j)
 	left := min(2, j.Config.Jobs)
@@ -118,8 +114,6 @@ func (j *Job) restoreLayout(ctx context.Context) {
 	}
 }
 
-// The verified result branch is separate from this local recovery branch.
-// Only advance from a checkpoint this controller previously wrote.
 func (j *Job) recovery() string { return "kitchen-recovery/" + j.ID }
 func (j *Job) checkpoint(ctx context.Context) error {
 	if j.Candidate == "" {
@@ -158,8 +152,6 @@ func (j *Job) pinTask(ctx context.Context, i int, sha string) error {
 	return e
 }
 
-// Reject a second assignment while a live agent may still be working on
-// the first. Adopt a late implementation handoff after a controller restart.
 func (j *Job) reconcile(ctx context.Context, retry bool) error {
 	for _, p := range panels(j) {
 		if p.Pending == "" {
@@ -200,8 +192,6 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 						return err
 					}
 				} else if j.Candidate == p.Revision {
-					// A late recheck can legitimately have no diff. Receipts
-					// are still pending, so syncDecisions will reconfirm it.
 					var sha string
 					var err error
 					if j.Phase == "confirming decisions" || p.Recheck {
@@ -245,8 +235,6 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 	return nil
 }
 
-// Drop temporary refs only after publication or explicit clean. Preserve the
-// recovery branch on discard, and any branch checked out or edited by a user.
 func (j *Job) dropPins(ctx context.Context) {
 	if !validID.MatchString(j.ID) {
 		return

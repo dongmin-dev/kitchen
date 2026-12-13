@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-// A random per-Chef channel prevents another Chef (even in the same repo)
-// from receiving this run's completion. Nothing is typed into a pane.
 func chefHooks(exe string) (string, error) {
 	var key [16]byte
 	if _, e := rand.Read(key[:]); e != nil {
@@ -98,14 +96,11 @@ func watchChef(ctx context.Context, stdout io.Writer, poll time.Duration) (bool,
 				return false, err
 			}
 			if len(ids) > 0 {
-				// Keep the channel armed. The next Bash or Stop hook will
-				// continue watching later questions and final completion.
 				fmt.Fprintf(stdout, "Kitchen run %s is still active. Workers need your decision (%v). Read \"$KITCHEN_CLI\" questions %s and answer each pending ASK now using the answer command. Do not stop, resume or dispatch.\n", id, ids, id)
 				return true, nil
 			}
 		}
 		if terminal {
-			// A new assignment may have replaced this file since the poll.
 			channel, err := resourceLock(ctx, filepath.Base(path))
 			if err != nil {
 				return false, err
@@ -130,8 +125,6 @@ func watchChef(ctx context.Context, stdout io.Writer, poll time.Duration) (bool,
 	}
 }
 
-// A revised repair budget belongs to the same run. No new base, design,
-// worker plan, or history copy. Explicit limit even across resumes.
 func (j *Job) extend(extra int) error {
 	if extra < 1 || extra > 3 {
 		return errors.New("extra-fixes must be 1–3")
@@ -152,8 +145,6 @@ func (j *Job) extend(extra int) error {
 	return actual.mark("blocked")
 }
 
-// Serialize submission and notification replacement within one Chef. A
-// repeated dispatch must not strand a running controller with no watcher.
 func reserveChef(ctx context.Context, resumeID string) (func(), error) {
 	path := channelPath()
 	if path == "" {

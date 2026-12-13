@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-// Only layout changes are serialized. Each interactive agent runs independently.
 type layout struct {
 	mu                     sync.Mutex
 	workspace, half, group string
@@ -54,7 +53,6 @@ func herdr(ctx context.Context, a ...string) (response, error) {
 	if e != nil {
 		return r, e
 	}
-	// Only decode the payloads whose fields Kitchen actually consumes.
 	if a[0]+" "+a[1] == "workspace create" || a[0]+" "+a[1] == "tab create" || a[0]+" "+a[1] == "pane split" || a[0]+" "+a[1] == "agent get" {
 		if e = json.Unmarshal([]byte(raw), &r); e != nil {
 			return r, fmt.Errorf("Herdr %s %s: %w", a[0], a[1], e)
@@ -192,7 +190,6 @@ func (j *Job) agentTurn(ctx context.Context, dir, name, provider, effort, prompt
 	task := j.path(stem + ".md")
 	result := j.path(stem + ".json")
 	// The TUI's final screen and the ready state alone cannot prove completion.
-	// Every assignment has a fresh response path, separate from the Git worktree.
 	instructions := rules + prompt + fmt.Sprintf(`
 
 Keep this interactive session updated with short progress messages. When finished, write exactly one JSON object matching this schema to the absolute path below. This external Kitchen handoff is required even for read-only roles. Write it as the last action, then give a brief visible summary and wait. Do not type commands in other panes.
@@ -264,9 +261,6 @@ Result file: %s
 			return e
 		}
 	}
-	// Never confirm a trust prompt or resubmit a prompt on ambiguous delivery.
-	// An idle TUI is not a completion signal. Wait for the result until
-	// the assignment deadline even across compaction and long tool calls.
 	for {
 		state, e := p.observe(ctx)
 		if e != nil {
@@ -325,8 +319,6 @@ Result file: %s
 	}
 }
 
-// Only clean up named agents that still own their original panes. A user can
-// repurpose another pane in the workspace, so never close the whole workspace.
 func (j *Job) closePanels(ctx context.Context, discard bool) error {
 	for _, p := range panels(j) {
 		state, e := p.observe(ctx)
@@ -350,8 +342,6 @@ func (j *Job) closePanels(ctx context.Context, discard bool) error {
 	return nil
 }
 
-// Reuse only an idle, named session whose original checkout still belongs
-// to this run. Never send a task to a pane based solely on its position.
 func (j *Job) reusable(ctx context.Context, role, dir string) (panel, bool) {
 	ps := panels(j)
 	for i := len(ps) - 1; i >= 0; i-- {

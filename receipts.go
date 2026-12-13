@@ -30,8 +30,6 @@ func (d decision) waiting() []string {
 	return pending
 }
 
-// Record only IDs returned by this assignment. Answers published between
-// its last read and commit must remain pending for the integration pass.
 func (j *Job) acknowledge(ctx context.Context, role string, ids []string) error {
 	if len(ids) == 0 {
 		return nil
@@ -58,9 +56,6 @@ func (j *Job) acknowledge(ctx context.Context, role string, ids []string) error 
 	})
 }
 
-// Completed recipients may have released their pane before another worker
-// asked. Recheck them in plan order on the integrated revision. Each edit
-// must be durable before the next recipient sees it or verification starts.
 func (j *Job) syncDecisions(ctx context.Context) error {
 	for {
 		ds, e := j.decisions()
@@ -99,7 +94,6 @@ func (j *Job) syncDecisions(ctx context.Context) error {
 		if len(waiting) > 0 {
 			return fmt.Errorf("unknown decision recipients: %v", waiting)
 		}
-		// A recheck can itself raise a question for an earlier role.
 	}
 }
 
@@ -113,7 +107,6 @@ func (j *Job) recheckWorker(ctx context.Context, role string, t Task) error {
 		return e
 	}
 	if status != "" {
-		// A stopped turn may have left a draft. Preserve it separately.
 		dir, e = j.tree(ctx, role, j.Candidate)
 		if e != nil {
 			return e

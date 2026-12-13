@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const version = "2.1.0"
+const version = "2.2.0"
 const usage = `Kitchen · autonomous development
 
   kitchen [chef] [options] [goal]  open a persistent Claude Code Orchestrator
@@ -154,7 +154,13 @@ func status(id string) error {
 		if e != nil {
 			return e
 		}
-		fmt.Printf("%s  %s\n%s\n%s\nbranch: %s   fixes: %d/%d\nlogs: %s\n", j.ID, j.Phase, j.Repo, j.Goal, j.branch(), j.Round, j.Config.Fixes, j.dir)
+		fmt.Printf("%s  %s\n%s\n%s\n", j.ID, j.Phase, j.Repo, j.Goal)
+		if j.Plan.designOnly() {
+			fmt.Println("Figma only")
+		} else {
+			fmt.Printf("branch: %s   fixes: %d/%d\n", j.branch(), j.Round, j.Config.Fixes)
+		}
+		fmt.Println("logs:", j.dir)
 		for _, r := range j.targets() {
 			if r.Name != "" {
 				state := "pending"
@@ -181,6 +187,10 @@ func status(id string) error {
 		}
 		if d, err := j.readDesign(); err == nil {
 			fmt.Println("Figma:", d.URL)
+			if j.Plan.designOnly() {
+				fmt.Println("Frames:", strings.Join(d.Frames, ", "))
+				fmt.Println("Designer:", stringify(d.Detail))
+			}
 		}
 		if j.Plan != nil {
 			for i, t := range j.Plan.Tasks {
@@ -281,7 +291,7 @@ func options(ctx context.Context, args []string) (Config, string, error) {
 	var c Config
 	var detach bool
 	fs := flag.NewFlagSet("chef", flag.ContinueOnError)
-	fs.BoolVar(&c.Figma, "figma", false, "require a Figma design and visual comparison")
+	fs.BoolVar(&c.Figma, "figma", false, "require a Figma design and compare any implemented UI")
 	initial, err := defaultBuildHost()
 	if err != nil {
 		return c, "", err

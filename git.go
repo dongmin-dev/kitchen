@@ -440,8 +440,10 @@ func (j *Job) cleanup(ctx context.Context, discard, purge bool) error {
 		if len(errs) > 0 {
 			return errors.Join(errs...)
 		}
-		for _, r := range j.targets() {
-			r.dropPins(ctx)
+		if !j.Plan.designOnly() {
+			for _, r := range j.targets() {
+				r.dropPins(ctx)
+			}
 		}
 		if e = j.mark("cleaned"); e != nil {
 			return e

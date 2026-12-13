@@ -259,6 +259,9 @@ func (j *Job) run(ctx context.Context) error {
 	if err := j.reconcile(ctx, j.RetryMissing); err != nil {
 		return err
 	}
+	if j.Plan.designOnly() {
+		return j.runDesign(ctx)
+	}
 	if !j.ready() {
 		if e := j.build(ctx); e != nil {
 			return e

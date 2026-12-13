@@ -32,3 +32,4 @@ jobs:
           ./kitchen --version
           bash testdata/decisions.sh
           bash testdata/project.sh
+          bash testdata/design.sh

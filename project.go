@@ -273,6 +273,9 @@ func (j *Job) initialize(ctx context.Context) error {
 	if err := j.checkProject(ctx); err != nil {
 		return err
 	}
+	if j.Plan.designOnly() {
+		return nil
+	}
 	if !j.Config.Local {
 		if _, e := command(ctx, j.Repo, "gh", "auth", "status", "--active"); e != nil {
 			return e

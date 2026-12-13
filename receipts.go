@@ -75,7 +75,7 @@ func (j *Job) syncDecisions(ctx context.Context) error {
 			return e
 		}
 		if waiting["designer"] && j.Plan.Design != "" {
-			if e = j.designer().design(ctx); e != nil {
+			if e = j.design(ctx, true); e != nil {
 				return e
 			}
 			delete(waiting, "designer")

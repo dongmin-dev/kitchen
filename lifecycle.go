@@ -164,7 +164,7 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 			if !os.IsNotExist(e) {
 				return e
 			}
-			if !retry && err == nil {
+			if !retry && (err == nil || j.Plan.designOnly()) {
 				return fmt.Errorf("%s has no handoff yet. Inspect before using resume --retry-missing", p.Name)
 			}
 		} else if p.Revision != "" && strings.HasPrefix(p.Role, "worker-") {
@@ -212,15 +212,16 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 			}
 		} else if p.Role == "designer" && j.designer().Candidate == "" {
 			var d design
-			if decode(b, &d) == nil && d.Status == "PASS" {
-				if e = pristine(ctx, p.Dir, j.designer().Base); e != nil {
-					return e
+			if err := decode(b, &d); err != nil {
+				if j.Plan.designOnly() {
+					return fmt.Errorf("invalid pending Figma handoff %s: %w", p.Pending, err)
 				}
-				if e = d.validate(); e != nil {
-					return e
+			} else if d.Status == "PASS" {
+				previous, err := j.readDesign()
+				if err != nil && !os.IsNotExist(err) {
+					return err
 				}
-				d.Acknowledged = nil
-				if e = save(j.path("figma.json"), d); e != nil {
+				if e = j.saveDesign(ctx, p.Dir, j.designer().Base, previous, d); e != nil {
 					return e
 				}
 			}

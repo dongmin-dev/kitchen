@@ -81,7 +81,7 @@ ln -s ~/Agents/kitchen/kitchen ~/.local/bin/kitchen
 
 Keep `~/.local/bin` on your `PATH`.
 
-**Run** it from a Herdr pane, inside a Git repository or in a folder that holds several. Each repository needs at least one commit:
+**Run** it from a Herdr pane, inside a Git repository or in a folder that holds several. For code changes, each participating repository needs at least one commit:
 
 ```sh
 kitchen doctor
@@ -125,7 +125,7 @@ Options go before the goal: `kitchen --local --test 'npm ci && npm test' "fix th
 | `--local` | off | Work from `HEAD` and never publish |
 | `--test <command>` | none | A shell command that must exit 0 in each changed repository |
 | `--ui <list>` | planned by Chef | Extra required UI checks: `web`, `ios`, `macos` |
-| `--figma` | off | Require a Figma design and a visual comparison |
+| `--figma` | off | Require a Figma design and compare any implemented UI |
 | `--workers <policy>` | `mixed` | `mixed`, `claude` or `codex` |
 | `--jobs <n>` | `4` | Workers or checks running at once, 1 to 8 |
 | `--fixes <n>` | `3` | Automatic fix rounds, 0 to 10 |
@@ -166,7 +166,8 @@ Start Kitchen in the folder that holds the repositories, for example `example/` 
 - Chef decides which platforms a request touches. Every UI check must produce a screenshot to pass.
 - For iOS, Kitchen creates a simulator for the run and deletes it afterwards. The device is an iPhone 17 unless you set `KITCHEN_SIM_DEVICE`.
 - For Expo apps, Kitchen builds the native app once per fingerprint and repacks the JavaScript for each commit. The project needs npm and a committed `package-lock.json` at its root.
-- Chef brings in the Designer for new interfaces and visual redesigns unless you tell it not to. Give Chef a Figma link to work in an existing file. Without one, the Designer creates a new file.
+- Chef brings in the Designer for new interfaces and visual redesigns unless you tell it not to. Give Chef a link to edit an existing file or ask for a new one.
+- For design work alone, run `kitchen` as usual and ask Chef to edit only Figma. Include the file link and the frames to change. The Designer checks the rendered frames and returns a link, frame IDs and a summary in `kitchen status <id>`. No code worker, build, branch or pull request is needed. Omit `--ui` and `--test` for these runs.
 
 </details>
 
@@ -238,6 +239,7 @@ go test -race ./...
 go build -trimpath -o kitchen .
 bash testdata/decisions.sh
 bash testdata/project.sh
+bash testdata/design.sh
 ```
 
 </details>

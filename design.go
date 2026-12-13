@@ -11,6 +11,7 @@ import (
 )
 
 var frameID = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
+var figmaTarget = regexp.MustCompile(`https://(?:www\.)?figma\.com/(?:design|file)/([A-Za-z0-9_-]+)`)
 
 type design struct {
 	Acknowledged []string `json:"acknowledged,omitempty"`
@@ -31,7 +32,19 @@ func (j *Job) readDesign() (design, error) {
 	if e = decode(b, &d); e != nil {
 		return d, e
 	}
-	return d, d.validate()
+	return d, j.validateDesign(d)
+}
+
+func (j *Job) validateDesign(d design) error {
+	if e := d.validate(); e != nil {
+		return e
+	}
+	if j.Plan.designOnly() {
+		if target := figmaTarget.FindStringSubmatch(j.Plan.Design); target != nil && target[1] != d.fileKey() {
+			return errors.New("Designer returned a different Figma file than the one in the brief")
+		}
+	}
+	return nil
 }
 
 func (d design) validate() error {
@@ -59,37 +72,81 @@ func (d design) fileKey() string {
 	return parts[2]
 }
 
-func (j target) design(ctx context.Context) error {
-	base := j.Base
+func (j *Job) runDesign(ctx context.Context) error {
+	if _, e := j.readDesign(); os.IsNotExist(e) {
+		if e = j.mark("designing"); e != nil {
+			return e
+		}
+		if e = j.design(ctx, false); e != nil {
+			return e
+		}
+	} else if e != nil {
+		return fmt.Errorf("cannot reuse saved Figma handoff: %w", e)
+	}
+	if e := j.syncDecisions(ctx); e != nil {
+		return e
+	}
+	j.trimWorkers(ctx, true)
+	return ctx.Err()
+}
+
+func (j *Job) designDir() string { return j.path("trees/designer") }
+
+func (j *Job) design(ctx context.Context, recheck bool) error {
 	var previous design
-	if j.Candidate != "" {
-		var e error
+	var dir, base string
+	var e error
+	if recheck {
 		previous, e = j.readDesign()
 		if e != nil {
 			return e
 		}
-		base = j.Candidate
 	}
-	dir, e := j.taskTree(ctx, "designer", base)
+	prompt := j.brief() + `
+You are the Figma Designer. Use the installed Figma plugin. Work only within the brief and preserve unrelated work. Do not edit code. Check fresh renders against the acceptance criteria. Return the actual file URL, top-level frame node IDs in 12:34 format and a verified specification in detail. If access, tools or renders are missing, return BLOCKED with empty URL and frames and explain why.`
+	if j.Plan.designOnly() {
+		dir = j.designDir()
+		e = os.MkdirAll(dir, 0700)
+		prompt += `
+This is a Figma-only run in an isolated directory with no checkout. Inspect existing work before editing and avoid duplicating earlier changes. The first Figma file link in the design brief is the destination. Never substitute another file if it is inaccessible. Create a file only for a new design without a destination. For an edit with an unclear destination, ask Chef. Change only the requested nodes. Do not modify code, documentation or Git, or run app checks. Summarize the changes and how you verified them.`
+	} else {
+		r := j.designer()
+		base = r.Base
+		if recheck {
+			base = r.Candidate
+		}
+		dir, e = r.taskTree(ctx, "designer", base)
+		if !recheck {
+			prompt += `
+Use the specified file when provided, otherwise create a new design file. Use editable frames, components, variants, color and type styles, auto layout and appropriate themes. Show the specified web and mobile states and transitions. Include spacing, typography, colors, interaction and motion in the developer specification.`
+		}
+	}
 	if e != nil {
 		return e
 	}
-	var d design
-	prompt := j.brief() + `
-You are the Figma Designer. Use the installed Figma plugin's design creation tools, not a local mock. This task authorizes Figma work within the brief only. Use the specified file when provided, otherwise create a new design file. Preserve unrelated work. Use editable frames, components, variants, color and type styles, auto layout and appropriate themes. Show the specified web and mobile states and transitions. Check the rendered frames before handoff. Return the actual file URL, top-level frame node IDs in 12:34 format and detailed developer specification with spacing, typography, colors, interaction and motion. If access or tools are missing return BLOCKED with empty URL/frames and reason. Do not edit code.`
-	if previous.URL != "" {
-		prompt = j.brief() + "\nYou are the Figma Designer. Recheck the existing handoff against the shared decisions. Inspect the existing frames with the Figma plugin and update only the affected design in the same file if needed. Never create another file. Return the same file URL, complete frame IDs and a refreshed specification describing the change or why none was needed. Do not edit code."
+	if recheck {
+		prompt += `
+Recheck the existing handoff against the shared decisions. Inspect the existing frames and update only the affected design in the same file if needed. Never create another file. Return the same file URL, complete frame IDs and a refreshed specification describing the change or why none was needed.`
 	}
+	var d design
 	if e = j.agent(ctx, dir, "designer", "claude", "high", prompt, designSchema, &d); e != nil {
 		return e
 	}
+	return j.saveDesign(ctx, dir, base, previous, d)
+}
+
+func (j *Job) saveDesign(ctx context.Context, dir, base string, previous, d design) error {
 	if d.Status != "PASS" {
 		return fmt.Errorf("Figma %s: %s", d.Status, d.Detail)
 	}
-	if e = pristine(ctx, dir, base); e != nil {
+	if j.Plan.designOnly() {
+		if dir != j.designDir() {
+			return errors.New("unexpected Figma workspace")
+		}
+	} else if e := pristine(ctx, dir, base); e != nil {
 		return e
 	}
-	if e = d.validate(); e != nil {
+	if e := j.validateDesign(d); e != nil {
 		return e
 	}
 	if previous.URL != "" && previous.fileKey() != d.fileKey() {
@@ -97,7 +154,7 @@ You are the Figma Designer. Use the installed Figma plugin's design creation too
 	}
 	ids := d.Acknowledged
 	d.Acknowledged = nil
-	if e = save(j.path("figma.json"), d); e != nil {
+	if e := save(j.path("figma.json"), d); e != nil {
 		return e
 	}
 	fmt.Println("  Figma ·", d.URL)
@@ -142,7 +199,7 @@ func (j *Job) build(ctx context.Context) error {
 		if !ready && !started[-1] && ctx.Err() == nil {
 			started[-1] = true
 			active++
-			start(-1, func() (string, error) { return "", j.designer().design(ctx) })
+			start(-1, func() (string, error) { return "", j.design(ctx, false) })
 		}
 		for i, t := range j.Plan.Tasks {
 			if ctx.Err() != nil {

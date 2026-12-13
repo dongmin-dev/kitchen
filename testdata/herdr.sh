@@ -77,6 +77,13 @@ if [ "${MODE#project}" != "$MODE" ]; then
 else
 case "$prompt" in
  *"You are the Figma Designer."*)
+  case "$prompt" in
+    *"Figma-only run"*)
+      test "$agent" = claude
+      test ! -e .git
+      test ! -e README
+      case "$PWD" in "$KITCHEN_STATE_DIR"/*/trees/designer) ;; *) exit 50 ;; esac ;;
+  esac
   echo designer >> "$TRACE"
   reply='{"status":"PASS","url":"https://www.figma.com/design/fixture/UI","detail":"grid","frames":["1:2"]}'
   case "$prompt" in
@@ -85,7 +92,11 @@ case "$prompt" in
       echo design-rechecked >> "$TRACE"
       if [ "$MODE" = late-switch ]; then reply='{"status":"PASS","url":"https://www.figma.com/design/different/UI","detail":"replacement","frames":["1:3"]}'; fi ;;
   esac
-  if [ "$MODE" = bad-design ]; then reply='{"status":"PASS","url":"https://example.org/design/no","detail":"grid","frames":["1:2"]}';fi ;;
+  case "$MODE" in
+    blocked-design) reply='{"status":"BLOCKED","url":"","detail":"missing access","frames":[]}' ;;
+    bad-design) reply='{"status":"PASS","url":"https://example.org/design/no","detail":"grid","frames":["1:2"]}' ;;
+    other-design) reply='{"status":"PASS","url":"https://www.figma.com/design/other/UI","detail":"grid","frames":["1:2"]}' ;;
+  esac ;;
  *"Compare the implementation screenshots"*)
   test -f b
   echo compared >> "$TRACE"

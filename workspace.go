@@ -53,6 +53,12 @@ func (j *Job) removeGroup(ctx context.Context, dir string, discard bool) error {
 	if dir == "" || filepath.Dir(dir) != j.path("trees") {
 		return errors.New("invalid checkout group")
 	}
+	if j.Plan.designOnly() {
+		if dir != j.designDir() {
+			return errors.New("unexpected Figma workspace")
+		}
+		return os.RemoveAll(dir)
+	}
 	if len(j.Repositories) == 0 {
 		return j.target("").removeTree(ctx, dir, discard)
 	}

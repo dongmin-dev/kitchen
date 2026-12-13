@@ -108,7 +108,7 @@ func TestDisposableOutputs(t *testing.T) {
 			j, e := testJob(t, "--local")
 			must(t, e)
 			j.Candidate = j.Base
-			r := j.verify(t.Context(), check{"tests", "codex", "Test this revision."})
+			r := j.target("").verify(t.Context(), check{"tests", "codex", "Test this revision."})
 			if r.Status != strings.ToUpper(strings.TrimPrefix(mode, "outputs-")) {
 				t.Fatal(r)
 			}

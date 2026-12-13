@@ -112,7 +112,7 @@ func (j *Job) printDecisions(all bool) error {
 			continue
 		}
 		if d.pending() {
-			fmt.Printf("ASK %s %s (until %s) %s\n", d.ID, d.From, d.Deadline.Format("15:04:05"), stringify(d.Question))
+			fmt.Printf("ASK %s %s %s(until %s) %s\n", d.ID, d.From, j.roleLabel(d.From), d.Deadline.Format("15:04:05"), stringify(d.Question))
 		} else {
 			fmt.Println(stringify(d))
 		}
@@ -290,7 +290,10 @@ func handoff(out any) (string, string) {
 }
 
 func (j *Job) agent(ctx context.Context, dir, name, provider, effort, prompt, schema string, out any) error {
-	var session panel
+	return j.agentWithPeers(ctx, dir, name, provider, effort, prompt, schema, out, nil)
+}
+func (j *Job) agentWithPeers(ctx context.Context, dir, name, provider, effort, prompt, schema string, out any, peers map[string]string) error {
+	session := panel{Peers: peers}
 	missingReceipt := false
 	role := ""
 	if strings.HasPrefix(name, "worker-") || schema == designSchema {

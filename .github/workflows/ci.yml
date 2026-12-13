@@ -26,8 +26,9 @@ jobs:
           shellcheck -S warning builder.sh testdata/*.sh
       - name: Run controller tests with the race detector
         run: go test -race -count=1 -timeout 10m ./...
-      - name: Build and check two interactive runs with simulated agents
+      - name: Check interactive single and multi-repository sessions with simulated agents
         run: |
           go build -trimpath -o kitchen .
           ./kitchen --version
           bash testdata/decisions.sh
+          bash testdata/project.sh

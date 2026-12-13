@@ -17,16 +17,16 @@ func TestSharedWorktreeRegistration(t *testing.T) {
 	j, e := testJob(t, "--local")
 	must(t, e)
 	ctx := t.Context()
-	linked, e := j.tree(ctx, "linked", j.Base)
+	linked, e := j.target("").tree(ctx, "linked", j.Base)
 	must(t, e)
-	other := &Job{Repo: linked, dir: t.TempDir()}
+	other := &Job{repository: repository{Repo: linked}, dir: t.TempDir()}
 	f, e := os.Open(g(t, "rev-parse", "--path-format=absolute", "--git-common-dir"))
 	must(t, e)
 	defer f.Close()
 	must(t, syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
 	short, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
 	defer cancel()
-	if _, e = other.tree(short, "cancelled", j.Base); !errors.Is(e, context.DeadlineExceeded) {
+	if _, e = other.target("").tree(short, "cancelled", j.Base); !errors.Is(e, context.DeadlineExceeded) {
 		t.Fatal("concurrent add did not wait", e)
 	}
 	left, e := os.ReadDir(other.path("trees"))
@@ -42,10 +42,10 @@ func TestSharedWorktreeRegistration(t *testing.T) {
 			if i%2 == 1 {
 				owner = other
 			}
-			dir, err := owner.tree(ctx, fmt.Sprintf("role-%d", i), j.Base)
+			dir, err := owner.target("").tree(ctx, fmt.Sprintf("role-%d", i), j.Base)
 			if err == nil {
 				if _, err = os.Stat(filepath.Join(dir, "README")); err == nil {
-					err = owner.worktree(ctx, "remove", dir)
+					err = owner.target("").worktree(ctx, "remove", dir)
 				}
 			}
 			failures <- err
@@ -54,7 +54,7 @@ func TestSharedWorktreeRegistration(t *testing.T) {
 	for range 8 {
 		must(t, <-failures)
 	}
-	must(t, j.worktree(ctx, "remove", linked))
+	must(t, j.target("").worktree(ctx, "remove", linked))
 	if strings.Count(g(t, "worktree", "list", "--porcelain"), "worktree ") != 1 {
 		t.Fatal("unexpected linked checkout")
 	}

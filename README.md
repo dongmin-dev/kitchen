@@ -3,7 +3,7 @@
 # Kitchen
 
 **Run a team of coding agents in [Herdr](https://github.com/herdrdev/herdr).**<br>
-You talk to one agent. A team plans, builds, reviews and tests. You get one pull request.
+Talk to one agent across one or more Git repositories. Get a pull request for each repository that changes.
 
 [![CI](https://github.com/dongmin-dev/kitchen/actions/workflows/ci.yml/badge.svg)](https://github.com/dongmin-dev/kitchen/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/dongmin-dev/kitchen)](https://github.com/dongmin-dev/kitchen/releases/latest)
@@ -18,12 +18,12 @@ You talk to one agent. A team plans, builds, reviews and tests. You get one pull
 
 A strong model is good at planning and judging, but it is expensive, and its context fills up when the same session also writes the code and reads every diff. A model that reviews its own work also tends to agree with itself.
 
-Kitchen splits the job across a team:
+Kitchen splits the job across a team.
 
 - **You talk only to Chef.** Chef is a Claude Code session that plans the work and reports back. It does not write the code.
 - **Workers build in parallel.** Claude Code and Codex each take a task in their own Git worktree and Herdr pane, where you can watch them.
 - **The other vendor reviews.** Codex reviews what Claude wrote, and Claude reviews what Codex wrote.
-- **Nothing is published until it passes.** Review, tests and UI checks all have to pass before a pull request opens.
+- **Checks cover the whole project.** Reviews, tests, integration and applicable UI checks must pass before publication starts.
 - **You merge.** Kitchen never merges a pull request, force-pushes, or pushes to your default branch.
 
 ## How it works
@@ -38,21 +38,22 @@ flowchart LR
     integrate --> checks{Checks}
     checks -- fail --> fix[Fix round]
     fix --> checks
-    checks -- pass --> pr([Pull request])
+    checks -- pass --> pr([Pull requests])
 ```
 
-1. **Plan.** Chef reads the repository and splits your goal into tasks with dependencies and file ownership.
+1. **Plan.** Chef reads the project and splits your goal into tasks with dependencies and file ownership.
 2. **Build.** Up to four workers run at once. A worker that needs a technical decision asks Chef. Chef asks you only when the decision is yours to make.
-3. **Check.** The task commits are merged into one branch and checked in order:
+3. **Check.** Kitchen combines task commits within each Git history, then runs these checks in order.
 
    | Check | Run by | What it does |
    | --- | --- | --- |
    | Review | The other provider | Reviews the full diff for defects and missed requirements |
    | Tests | Codex | Runs the project's tests, or your `--test` command, whose exit code decides |
+   | Integration | Codex | Exercises the contracts between the exact revisions of all participating repositories when there are two or more |
    | UI | Codex | Walks the planned journeys on web, iOS or macOS and saves screenshots |
    | Design | Designer | Compares the screenshots with the Figma frames |
 
-4. **Fix or publish.** A failed check goes back to the worker that owns the code, for up to three rounds. When everything passes, Kitchen pushes `kitchen/<run-id>` and opens a pull request. A check that could not run stops the run so you can fix the cause and `kitchen resume`.
+4. **Fix or publish.** A failed check goes back to the worker that owns the code, for up to three rounds. When everything passes, Kitchen pushes `kitchen/<run-id>` and opens a pull request in each changed repository. A check that could not run stops the run so you can fix the cause and `kitchen resume`.
 
 | Role | Default model |
 | --- | --- |
@@ -80,7 +81,7 @@ ln -s ~/Agents/kitchen/kitchen ~/.local/bin/kitchen
 
 Keep `~/.local/bin` on your `PATH`.
 
-**Run** it from a Herdr pane, inside a Git repository that has at least one commit:
+**Run** Kitchen in a Herdr pane from a Git repository or a folder containing several repositories. Each repository used in a run needs at least one commit.
 
 ```sh
 kitchen doctor
@@ -97,11 +98,28 @@ Then tell Chef what you want, for example:
 > [!TIP]
 > `kitchen --local` starts from your current `HEAD` and leaves the result on a local `kitchen/<run-id>` branch, with no push and no pull request.
 
+## One project, several repositories
+
+Start Kitchen in the folder that contains the repositories. Use the same command as in a single repository.
+
+```sh
+cd ~/Projects/example
+kitchen
+```
+
+For example, `example/` might contain `client/`, `service/` and `shared/`, each with its own Git history, plus a `notes/` folder. Ask Chef to add a field to the service response and display it in the client. Chef can use `shared/` as a reference or assign a task there if the shared types need to change.
+
+- **Discovery.** Inside a Git checkout, Kitchen uses that repository alone. Outside one, it finds Git roots directly beneath the current folder. Hidden folders, symlinks and ordinary directories such as `notes/` are skipped. Run `kitchen repos` to preview the selection. Restart Chef if you change the repository layout.
+- **One plan.** Chef assigns each task to one repository and sets dependencies across the project. A worker sees its own checkout and isolated copies of the committed prerequisites it needs. The same worker roles, decision sharing and `--jobs` limit apply across the run. Keep working drafts in your original checkouts. Kitchen starts from each `origin` default branch, or each committed `HEAD` with `--local`.
+- **One result per changed repository.** All checks must pass together. Each changed repository then gets a branch with the same run ID and, unless local, a separate PR. Reference-only repositories get no result branch or PR. The parent stays outside Git.
+- **Recovery.** GitHub creates PRs separately. If publication stops partway through, `kitchen status <id>` shows which PRs exist. After resolving the cause, `kitchen resume <id>` continues with the verified revisions. Kitchen refuses to overwrite a changed result branch. Review the PRs together before merging.
+
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `kitchen [options] [goal]` | Start Chef in this pane |
+| `kitchen repos` | Show the active Git root or the repositories discovered under this folder |
 | `kitchen status [id]` | List runs, or show one run with its tasks, checks and questions |
 | `kitchen board [id]` | The same view, refreshed every two seconds |
 | `kitchen focus <id> <role>` | Jump to an agent's pane, for example `worker-2` |
@@ -121,7 +139,7 @@ Options go before the goal: `kitchen --local --test 'npm ci && npm test' "fix th
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--local` | off | Work from `HEAD` and never publish |
-| `--test <command>` | none | A shell command that must exit 0 in a clean checkout |
+| `--test <command>` | none | A shell command that must exit 0 in each changed repository |
 | `--ui <list>` | planned by Chef | Extra required UI checks: `web`, `ios`, `macos` |
 | `--figma` | off | Require a Figma design and a visual comparison |
 | `--workers <policy>` | `mixed` | `mixed`, `claude` or `codex` |
@@ -160,7 +178,7 @@ Run records, logs and screenshots are kept in `~/.kitchen/<run-id>/`. Set `KITCH
 <br>
 
 - `kitchen stop <id>` cancels a run. Finished task commits are kept, and the merged work stays on the local branch `kitchen-recovery/<id>` until it is published.
-- `kitchen resume --detach <id>` continues from the last checkpoint. Reviews and tests that already passed for the same commit are reused. UI checks always run again.
+- `kitchen resume --detach <id>` continues from the last checkpoint. Before publication, reviews and tests that passed against the same set of revisions can be reused. Integration and UI checks run again.
 - `kitchen resume --detach --extra-fixes 1 <id>` gives a run that used up its fix rounds one more, up to 10 in total.
 - `kitchen resume --detach --retry-missing <id>` reassigns a task whose agent went idle without handing anything back.
 - `kitchen clean <id>` cleans up a finished run and keeps its branch, pull request and records. Add `--discard` to throw away an unfinished run, including uncommitted work, and `--purge` to delete the records too.
@@ -220,6 +238,8 @@ Go 1.24 or later is required. The tests use throwaway repositories and stand-in 
 go vet ./...
 go test -race ./...
 go build -trimpath -o kitchen .
+bash testdata/decisions.sh
+bash testdata/project.sh
 ```
 
 </details>

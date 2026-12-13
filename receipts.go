@@ -75,7 +75,7 @@ func (j *Job) syncDecisions(ctx context.Context) error {
 			return e
 		}
 		if waiting["designer"] && j.Plan.Design != "" {
-			if e = j.design(ctx); e != nil {
+			if e = j.designer().design(ctx); e != nil {
 				return e
 			}
 			delete(waiting, "designer")
@@ -85,7 +85,7 @@ func (j *Job) syncDecisions(ctx context.Context) error {
 			if !waiting[role] {
 				continue
 			}
-			if e = j.recheckWorker(ctx, role, t); e != nil {
+			if e = j.target(t.Repo).recheckWorker(ctx, role, t); e != nil {
 				return e
 			}
 			delete(waiting, role)
@@ -97,7 +97,7 @@ func (j *Job) syncDecisions(ctx context.Context) error {
 	}
 }
 
-func (j *Job) recheckWorker(ctx context.Context, role string, t Task) error {
+func (j target) recheckWorker(ctx context.Context, role string, t Task) error {
 	dir, e := j.taskTree(ctx, role, j.Candidate)
 	if e != nil {
 		return e
@@ -113,7 +113,7 @@ func (j *Job) recheckWorker(ctx context.Context, role string, t Task) error {
 		}
 	}
 	assignment := "Recheck completed work on this integrated revision against the shared Chef decisions. Original scope: " + t.Task + ". Change only what those decisions require. A no-change PASS is valid with specific evidence of compliance."
-	ids, e := j.implement(ctx, dir, role, t.Agent, assignment)
+	ids, e := j.work(ctx, dir, role, t.Agent, assignment, j.revisions())
 	if e != nil {
 		return e
 	}

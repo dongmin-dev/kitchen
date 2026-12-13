@@ -15,10 +15,13 @@ const fixLimit = "automatic fix limit reached, inspect the findings with status"
 
 type check struct{ name, provider, role string }
 
-func (j *Job) checks() []check {
+func (j target) checks() []check {
 	var checks []check
 	seen := map[string]bool{}
 	for _, t := range j.Plan.Tasks {
+		if t.Repo != j.Name {
+			continue
+		}
 		a := other(t.Agent)
 		if !seen[a] {
 			checks = append(checks, check{"review-" + a, a, `Independently review the complete diff and surrounding code for correctness, regressions and missed acceptance criteria. Report only actionable findings with file and line references. State severity, reproducible trigger and observable impact. FAIL for a demonstrated defect, data loss or missing requirement. Separate optional polish from blockers. Do not require compatibility with private development snapshots unless explicitly required. Verify the UI coverage specified by the plan. A required journey missing from the plan is BLOCKED. Do not duplicate the test runner.`})
@@ -26,10 +29,11 @@ func (j *Job) checks() []check {
 		}
 	}
 	checks = append(checks, check{"tests", "codex", `Install dependencies if needed. Prefer npm ci --prefer-offline, Jest --runInBand and low parallelism on memory-constrained machines. Discover and run the relevant automated tests, build or static checks. For documentation-only work or repositories without runnable tests inspect the actual diff against acceptance criteria and run git diff --check against the base. State exactly what was and was not executed. Missing required tests or dependencies cannot be silently skipped.`})
+	flow := j.journey()
 	for _, ui := range []struct{ n, s, tool string }{
-		{"web", j.Plan.Web, "Use an isolated Playwright browser context against a local server on a free port."},
-		{"ios", j.Plan.IOS, "Follow Kitchen simulator instructions exactly."},
-		{"macos", j.Plan.Mac, "Prefer Computer Use with a separate testing profile. If unavailable try agent-device --platform macos. Never change system privacy permissions or operate unrelated apps."},
+		{"web", flow.Web, "Use an isolated Playwright browser context against a local server on a free port."},
+		{"ios", flow.IOS, "Follow Kitchen simulator instructions exactly."},
+		{"macos", flow.Mac, "Prefer Computer Use with a separate testing profile. If unavailable try agent-device --platform macos. Never change system privacy permissions or operate unrelated apps."},
 	} {
 		if strings.TrimSpace(ui.s) != "" {
 			checks = append(checks, check{"ui-" + ui.n, "codex", ui.tool + " Actually walk this flow: " + ui.s + ". Save PNG or JPEG screenshots in the specified evidence directory and cite the filenames. A build alone cannot pass. If you cannot exercise the actual UI return BLOCKED."})
@@ -63,9 +67,9 @@ func takeLock(ctx context.Context, f *os.File, retry time.Duration) (*os.File, e
 		}
 	}
 }
-func (j *Job) verify(ctx context.Context, c check) (r Report) {
+func (j target) verify(ctx context.Context, c check) (r Report) {
 	r.Status = "ERROR"
-	defer func() { r.Name = c.name; fmt.Printf("  ← %-16s %s\n", c.name, r.Status) }()
+	defer func() { r.Name = c.name; r.Repo = j.Name; fmt.Printf("  ← %-16s %s\n", j.label()+c.name, r.Status) }()
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(j.Config.Minutes)*time.Minute)
 	defer cancel()
 	if c.name == "ui-macos" || c.name == "ui-ios" {
@@ -82,6 +86,17 @@ func (j *Job) verify(ctx context.Context, c check) (r Report) {
 		return
 	}
 	defer j.releaseCheck(dir)
+	heads := j.revisions()
+	if e = j.assemble(ctx, filepath.Dir(dir), j.Name, heads); e != nil {
+		r.Detail = e.Error()
+		return
+	}
+	defer func() {
+		if e := j.verifyGroup(ctx, filepath.Dir(dir), j.Name, heads); e != nil {
+			r.Status = "ERROR"
+			r.Detail = e.Error()
+		}
+	}()
 	if c.name == "ui-ios" {
 		role, cleanup, e := j.ios(ctx, dir)
 		if cleanup != nil {
@@ -144,13 +159,13 @@ func (j *Job) verify(ctx context.Context, c check) (r Report) {
 			}()
 			c.role += "\nDisposable build directory: " + scratch + "\nKeep build products, exports, dependencies and caches in the disposable directory or ignored checkout paths. Save logs, screenshots and diagnostics at the top level of the evidence directory. Its export, web, ios, dist, build and node_modules subdirectories are reserved for disposable builds and removed after the check.\n"
 		}
-		prompt := j.brief() + fmt.Sprintf("Inspect git diff %s..%s. Run ID %s. Evidence directory: %s\n", j.Base, j.Candidate, j.ID, evidence) + c.role + verdict
+		prompt := j.brief() + j.scope(heads) + fmt.Sprintf("Inspect git diff %s..%s. Run ID %s. Evidence directory: %s\n", j.Base, j.Candidate, j.ID, evidence) + c.role + verdict
 		effort := "medium"
 		if strings.HasPrefix(c.name, "review-") {
 			effort = "high"
 		}
 		var answer Report
-		e = j.agent(ctx, dir, fmt.Sprintf("r%d-%s", j.Round, c.name), c.provider, effort, prompt, reportSchema, &answer)
+		e = j.agent(ctx, dir, j.checkName(c.name), c.provider, effort, prompt, reportSchema, &answer)
 		if e != nil {
 			r.Detail = e.Error()
 			return
@@ -231,6 +246,12 @@ func (j *Job) run(ctx context.Context) error {
 	if j.Plan == nil {
 		return errors.New("no plan supplied by the Orchestrator")
 	}
+	if err := j.checkProject(ctx); err != nil {
+		return err
+	}
+	if j.Releasing {
+		return j.publish(ctx)
+	}
 	if err := j.resolvePending(ctx, "", "controller restarted"); err != nil {
 		return err
 	}
@@ -238,14 +259,18 @@ func (j *Job) run(ctx context.Context) error {
 	if err := j.reconcile(ctx, j.RetryMissing); err != nil {
 		return err
 	}
-	if j.Candidate == "" {
+	if !j.ready() {
 		if e := j.build(ctx); e != nil {
 			return e
 		}
 	}
 	for {
-		if e := j.checkpoint(ctx); e != nil {
-			return e
+		for _, r := range j.targets() {
+			if !r.ReadOnly {
+				if e := r.checkpoint(ctx); e != nil {
+					return fmt.Errorf("%s%w", r.label(), e)
+				}
+			}
 		}
 		if e := j.syncDecisions(ctx); e != nil {
 			return e
@@ -271,7 +296,7 @@ func (j *Job) run(ctx context.Context) error {
 			case "FAIL":
 				failures = append(failures, r)
 			default:
-				blocks = append(blocks, r.Name+" "+r.Status+": "+r.Detail)
+				blocks = append(blocks, r.display()+" "+r.Status+": "+r.Detail)
 			}
 		}
 		if len(blocks) > 0 {
@@ -297,13 +322,5 @@ func (j *Job) run(ctx context.Context) error {
 			return e
 		}
 	}
-	if e := j.mark("publishing"); e != nil {
-		return e
-	}
-	if e := j.publish(ctx); e != nil {
-		return e
-	}
-	j.trimWorkers(ctx, true)
-	j.dropPins(ctx)
-	return nil
+	return j.publish(ctx)
 }

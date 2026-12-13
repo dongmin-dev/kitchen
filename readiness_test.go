@@ -16,10 +16,10 @@ func TestManagedSimulator(t *testing.T) {
 		t.Skip("set KITCHEN_TEST_SIM=1 on a Mac with an iOS runtime")
 	}
 	dir := t.TempDir()
-	j := Job{dir: dir, ID: filepath.Base(dir) + "-test", Repo: dir}
+	j := Job{dir: dir, ID: filepath.Base(dir) + "-test", repository: repository{Repo: dir}}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	role, cleanup, e := j.ios(ctx, dir)
+	role, cleanup, e := j.target("").ios(ctx, dir)
 	if cleanup != nil {
 		defer func() { must(t, cleanup()) }()
 	}
@@ -98,15 +98,15 @@ func TestReuseAndCache(t *testing.T) {
 	if strings.Count(trace, "agent start k-worker-1-") != 1 || strings.Count(trace, "agent prompt k-worker-1-") != 2 {
 		t.Fatal(trace)
 	}
-	check := j.checks()[0]
-	if r := j.checked(t.Context(), check); r.Status != "PASS" {
+	check := j.target("").checks()[0]
+	if r := j.target("").checked(t.Context(), check); r.Status != "PASS" {
 		t.Fatal(r)
 	}
 	if read(t, os.Getenv("TRACE")+".herdr") != trace {
 		t.Fatal("cache missed")
 	}
 	j.Notes = append(j.Notes, "new evidence")
-	if r := j.checked(t.Context(), check); r.Status != "PASS" {
+	if r := j.target("").checked(t.Context(), check); r.Status != "PASS" {
 		t.Fatal(r)
 	}
 	if read(t, os.Getenv("TRACE")+".herdr") == trace {
@@ -220,14 +220,14 @@ esac`,
 		must(t, os.WriteFile("README", []byte(content), 0600))
 		g(t, "add", "README")
 		g(t, "commit", "-m", "change")
-		app, e := j.expo(t.Context(), j.Repo)
+		app, e := j.target("").expo(t.Context(), j.Repo)
 		must(t, e)
 		if read(t, filepath.Join(app, "Info.plist")) != fp+"\n" || read(t, filepath.Join(app, "bundle")) != content {
 			t.Fatal("stale app")
 		}
 	}
 	t.Setenv("FP", "empty")
-	if _, e := j.expo(t.Context(), j.Repo); e == nil || !strings.Contains(e.Error(), "fingerprint") {
+	if _, e := j.target("").expo(t.Context(), j.Repo); e == nil || !strings.Contains(e.Error(), "fingerprint") {
 		t.Fatal("invalid fingerprint accepted", e)
 	}
 	builds := strings.Fields(read(t, os.Getenv("TRACE")+".derived"))

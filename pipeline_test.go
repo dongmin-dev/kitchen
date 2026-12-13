@@ -31,10 +31,13 @@ func read(t *testing.T, path string) string {
 func fixture(t *testing.T, mode string) {
 	t.Helper()
 	d := t.TempDir()
-	for _, agent := range []string{"claude", "codex", "gh", "herdr"} {
+	for _, agent := range []string{"claude", "codex", "gh", "herdr", "project-agent.sh"} {
 		file := "agent"
 		if agent == "herdr" {
 			file = "herdr"
+		}
+		if agent == "project-agent.sh" {
+			file = "project-agent"
 		}
 		if agent == "gh" {
 			file = "gh"
@@ -161,7 +164,10 @@ func TestPublication(t *testing.T) {
 	if j.PR == "" || !strings.HasPrefix(g(t, "ls-remote", "origin", "refs/heads/"+j.branch()), j.Candidate) || len(j.Reports) != 2 {
 		t.Fatal(j)
 	}
-	must(t, j.publish(t.Context()))
+	r := j.target("")
+	dest, e := r.destination(t.Context())
+	must(t, e)
+	must(t, r.publish(t.Context(), dest))
 	if strings.Count(read(t, os.Getenv("TRACE")), "created") != 1 {
 		t.Fatal("duplicate PR")
 	}
@@ -248,7 +254,7 @@ func testJob(t *testing.T, opts ...string) (*Job, error) {
 	c, _, e := options(t.Context(), opts)
 	must(t, e)
 	repo := g(t, "rev-parse", "--show-toplevel")
-	t.Setenv("KITCHEN_SESSION", stringify(session{repo, c}))
+	t.Setenv("KITCHEN_SESSION", stringify(session{Repo: repo, Config: c}))
 	plan := Plan{Title: "Two tasks", Acceptance: "verify both files", Tasks: []Task{{Agent: "claude", Task: "write a"}, {Agent: "codex", Task: "write b"}}}
 	if os.Getenv("MODE") == "ui" {
 		plan.Web = "open home"

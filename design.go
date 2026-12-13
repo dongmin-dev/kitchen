@@ -59,7 +59,7 @@ func (d design) fileKey() string {
 	return parts[2]
 }
 
-func (j *Job) design(ctx context.Context) error {
+func (j target) design(ctx context.Context) error {
 	base := j.Base
 	var previous design
 	if j.Candidate != "" {
@@ -142,7 +142,7 @@ func (j *Job) build(ctx context.Context) error {
 		if !ready && !started[-1] && ctx.Err() == nil {
 			started[-1] = true
 			active++
-			start(-1, func() (string, error) { return "", j.design(ctx) })
+			start(-1, func() (string, error) { return "", j.designer().design(ctx) })
 		}
 		for i, t := range j.Plan.Tasks {
 			if ctx.Err() != nil {
@@ -151,18 +151,20 @@ func (j *Job) build(ctx context.Context) error {
 			if started[i] || j.Tasks[i] != "" || t.NeedsDesign && !ready {
 				continue
 			}
-			var inputs []string
+			waiting := false
 			for _, n := range t.After {
-				if j.Tasks[n-1] != "" {
-					inputs = append(inputs, j.Tasks[n-1])
+				if j.Tasks[n-1] == "" {
+					waiting = true
+					break
 				}
 			}
-			if len(inputs) != len(t.After) {
+			if waiting {
 				continue
 			}
+			inputs := j.inputs(i)
 			started[i] = true
 			active++
-			start(i, func() (string, error) { return j.executeTask(ctx, i, t, inputs) })
+			start(i, func() (string, error) { return j.target(t.Repo).executeTask(ctx, i, t, inputs) })
 		}
 		if active == 0 {
 			break
@@ -201,25 +203,24 @@ func (j *Job) build(ctx context.Context) error {
 	if e := j.mark("integrating"); e != nil {
 		return e
 	}
-	sha, e := j.combine(ctx, j.Tasks)
-	if e != nil {
-		return e
-	}
-	j.Candidate = sha
-	return nil
+	return j.integrate(ctx)
 }
 
-func (j *Job) executeTask(ctx context.Context, i int, t Task, inputs []string) (string, error) {
-	base, e := j.combine(ctx, inputs)
+func (j target) executeTask(ctx context.Context, i int, t Task, inputs map[string][]string) (string, error) {
+	base, e := j.combine(ctx, inputs[j.Name])
 	if e != nil {
 		return "", e
 	}
-	name := fmt.Sprintf("worker-%d", i+1)
+	heads, e := j.prerequisites(ctx, inputs)
+	if e != nil {
+		return "", e
+	}
+	name := workerName(i)
 	dir, e := j.taskTree(ctx, name, base)
 	if e != nil {
 		return "", e
 	}
-	ids, e := j.implement(ctx, dir, name, t.Agent, fmt.Sprintf("Implement only task %d: %s", i+1, t.Task))
+	ids, e := j.work(ctx, dir, name, t.Agent, fmt.Sprintf("Implement only task %d: %s", i+1, t.Task), heads)
 	if e != nil {
 		return "", e
 	}

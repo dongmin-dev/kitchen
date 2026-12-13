@@ -15,19 +15,19 @@ import (
 	"time"
 )
 
-func (j *Job) checked(ctx context.Context, c check) Report {
+func (j target) checked(ctx context.Context, c check) Report {
 	if strings.HasPrefix(c.name, "ui-") {
 		return j.verify(ctx, c)
 	}
 	directions, err := j.directions("")
 	if err != nil {
-		return Report{Name: c.name, Status: "ERROR", Detail: err.Error()}
+		return Report{Repo: j.Name, Name: c.name, Status: "ERROR", Detail: err.Error()}
 	}
-	key := sha256.Sum256([]byte(stringify([]any{version, directions, j.Base, j.Candidate, j.Plan, j.Notes, j.Config, j.Goal, c.role, c.provider, c.name})))
+	key := sha256.Sum256([]byte(stringify([]any{version, directions, j.Name, j.Base, j.Candidate, j.revisions(), j.Plan, j.Notes, j.Config, j.Goal, c.role, c.provider, c.name})))
 	path := j.path(fmt.Sprintf("pass-%x.json", key))
 	var r Report
-	if b, e := os.ReadFile(path); e == nil && decode(b, &r) == nil && r.Name == c.name && r.Status == "PASS" && r.Detail != "" {
-		fmt.Println("  ↻", c.name, "already passed for", j.Candidate[:8])
+	if b, e := os.ReadFile(path); e == nil && decode(b, &r) == nil && r.Repo == j.Name && r.Name == c.name && r.Status == "PASS" && r.Detail != "" {
+		fmt.Println("  ↻", j.label()+c.name, "already passed for", j.Candidate[:8])
 		return r
 	}
 	r = j.verify(ctx, c)
@@ -65,16 +65,25 @@ func pictures(dir string) []string {
 	}
 	return paths
 }
-func (j *Job) compare(ctx context.Context, reports []Report) (r Report) {
+func (j target) compare(ctx context.Context, reports []Report) (r Report) {
 	r.Status = "ERROR"
-	defer func() { r.Name = "figma-review" }()
+	defer func() {
+		r.Name = "figma-review"
+		if r.Repo == "" {
+			r.Repo = j.Name
+		}
+	}()
 	var files []string
+	sources := map[string]string{}
 	for _, report := range reports {
 		if strings.HasPrefix(report.Name, "ui-") {
 			if report.Status != "PASS" {
 				return Report{Status: "BLOCKED", Detail: "UI evidence unavailable"}
 			}
-			files = append(files, pictures(report.Evidence)...)
+			for _, file := range pictures(report.Evidence) {
+				files = append(files, file)
+				sources[file] = report.display()
+			}
 		}
 	}
 	if len(files) == 0 {
@@ -86,8 +95,11 @@ func (j *Job) compare(ctx context.Context, reports []Report) (r Report) {
 		return
 	}
 	prompt := j.brief() + "\nCompare the implementation screenshots with the actual Figma frames via the Figma plugin. Open every PNG/JPEG and fetch a fresh render of each target frame. Check spacing, type, colors, content hierarchy and states. Report concrete differences with frame and screenshot references. Do not modify the design or code. If you cannot view either source report BLOCKED.\nScreenshots: " + stringify(files) + verdict
+	if len(j.Repositories) > 1 {
+		prompt += "\nScreenshots by repository and platform: " + stringify(sources) + "\nOn FAIL set repo to the exact repository that needs the UI fix."
+	}
 	var answer Report
-	if e = j.agent(ctx, dir, "designer", "claude", "high", prompt, reportSchema, &answer); e != nil {
+	if e = j.agent(ctx, dir, "designer", "claude", "high", prompt, j.sharedSchema(), &answer); e != nil {
 		r.Detail = e.Error()
 		return
 	}
@@ -98,7 +110,15 @@ func (j *Job) compare(ctx context.Context, reports []Report) (r Report) {
 	if strings.TrimSpace(answer.Detail) == "" {
 		return Report{Status: "ERROR", Detail: "no comparison evidence"}
 	}
-	return answer
+	if len(j.Repositories) == 1 {
+		answer.Repo = j.Name
+	}
+	if len(j.Repositories) > 1 && answer.Status == "FAIL" {
+		if r := j.target(answer.Repo); r.repository == nil || r.journey().Repo == "" {
+			return Report{Status: "BLOCKED", Detail: "Missing or invalid UI repair repository. " + answer.Detail}
+		}
+	}
+	return j.sharedVerdict(answer)
 }
 
 type device struct{ Name, UDID string }
@@ -172,7 +192,7 @@ func (j *Job) removeSimulator(ctx context.Context) error {
 	}
 	return os.Remove(path)
 }
-func (j *Job) ios(ctx context.Context, dir string) (string, func() error, error) {
+func (j target) ios(ctx context.Context, dir string) (string, func() error, error) {
 	if e := j.removeSimulator(ctx); e != nil {
 		return "", nil, e
 	}

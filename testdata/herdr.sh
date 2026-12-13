@@ -52,7 +52,7 @@ case "$1 $2" in
 esac
 reply='{"status":"PASS","detail":"fixture evidence"}'
 case "${MODE:-}:$3" in
- consult:k-worker-1-*|pair:k-worker-[12]-*|late*:k-worker-2-*|pause:k-worker-1-*|askdesign:k-designer-*)
+ project-ask:k-worker-1-*|consult:k-worker-1-*|pair:k-worker-[12]-*|late*:k-worker-2-*|pause:k-worker-1-*|askdesign:k-designer-*)
    case "$prompt" in
     *"Compare the implementation screenshots"*) : ;;
     *"Chef decisions for this assignment"*)
@@ -72,6 +72,9 @@ case "${MODE:-}:$3" in
     *) touch "$store/$3.busy" ;;
    esac ;;
 esac
+if [ "${MODE#project}" != "$MODE" ]; then
+  reply=$(sh "$HOME/project-agent.sh" "$task" "$agent" "$3")
+else
 case "$prompt" in
  *"You are the Figma Designer."*)
   echo designer >> "$TRACE"
@@ -139,6 +142,7 @@ case "$prompt" in
    esac ;;
  *) exit 29 ;;
 esac
+fi
 ids=$(sed -n 's/^Decision IDs to acknowledge: //p' "$task" | tail -1)
 if [ -n "$ids" ] && [ "$MODE" != late-missing ]; then
   printf '%s,"acknowledged":%s}\n' "$(printf '%s' "$reply" | sed 's/}$//')" "$ids" > "$out"

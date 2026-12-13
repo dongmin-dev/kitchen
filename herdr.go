@@ -19,6 +19,7 @@ type layout struct {
 	workspace, half, group string
 }
 type panel struct {
+	Peers                                             map[string]string `json:",omitempty"`
 	Recheck                                           bool
 	Pending, Revision                                 string
 	Role, Provider, Name, Workspace, Pane, State, Dir string
@@ -66,6 +67,9 @@ func (j *Job) openPanel(ctx context.Context, dir string, p *panel) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	label := p.Role + " · " + p.Provider
+	if len(j.Repositories) > 0 && filepath.Dir(dir) != j.path("trees") {
+		label = p.Role + " · " + filepath.Base(dir) + " · " + p.Provider
+	}
 	group := "Integration"
 	switch {
 	case p.Role == "designer":
@@ -96,7 +100,7 @@ func (j *Job) openPanel(ctx context.Context, dir string, p *panel) error {
 		p.Pane = r.Result.Pane.ID
 		l.half = ""
 	default:
-		r, e := herdr(ctx, "tab", "create", "--workspace", l.workspace, "--label", group+" · "+p.Role, "--cwd", dir, "--no-focus")
+		r, e := herdr(ctx, "tab", "create", "--workspace", l.workspace, "--label", group+" · "+label, "--cwd", dir, "--no-focus")
 		if e != nil {
 			return e
 		}
@@ -143,7 +147,7 @@ func panels(j *Job) []panel {
 }
 func printPanels(j *Job) {
 	for _, p := range panels(j) {
-		fmt.Printf("  %-19s %-6s %-12s %-12s %s\n", p.Role, p.Provider, p.Pane, p.State, p.Name)
+		fmt.Printf("  %-19s %-6s %-12s %-12s %s\n", p.Role, p.Provider, p.Pane, p.State, j.roleLabel(p.Role)+p.Name)
 	}
 }
 func focus(ctx context.Context, id, role string) error {
@@ -224,6 +228,7 @@ Result file: %s
 	} else if e := j.openPanel(ctx, dir, &p); e != nil {
 		return e
 	}
+	p.Peers = session.Peers
 	update := func(state string) error {
 		if p.State == state {
 			return nil
@@ -346,7 +351,7 @@ func (j *Job) reusable(ctx context.Context, role, dir string) (panel, bool) {
 	ps := panels(j)
 	for i := len(ps) - 1; i >= 0; i-- {
 		p := ps[i]
-		if p.Pending != "" || p.Role != role || p.Dir == "" || filepath.Dir(p.Dir) != j.path("trees") || (dir != "" && dir != p.Dir) {
+		if p.Pending != "" || p.Role != role || p.Dir == "" || j.treeRoot(p.Dir) == "" || (dir != "" && dir != p.Dir) {
 			continue
 		}
 		if s, e := p.observe(ctx); e == nil && (s == "idle" || s == "done") {
@@ -355,8 +360,8 @@ func (j *Job) reusable(ctx context.Context, role, dir string) (panel, bool) {
 	}
 	return panel{}, false
 }
-func (j *Job) taskTree(ctx context.Context, role, sha string) (string, error) {
-	if p, ok := j.reusable(ctx, role, ""); ok {
+func (j target) taskTree(ctx context.Context, role, sha string) (string, error) {
+	if p, ok := j.reusable(ctx, role, ""); ok && j.owns(p.Dir) {
 		dir := p.Dir
 		head, e := git(ctx, dir, "rev-parse", "HEAD")
 		if e == nil {

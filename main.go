@@ -20,11 +20,12 @@ import (
 	"time"
 )
 
-const version = "2.0.1"
+const version = "2.1.0"
 const usage = `Kitchen · autonomous development
 
   kitchen [chef] [options] [goal]  open a persistent Claude Code Orchestrator
   kitchen chef --local "goal"     verified local branch only
+  kitchen repos                   show Git repositories visible to Chef
   kitchen questions id            view worker questions and decisions
   kitchen answer [--share worker-2,designer|all] id question-id   answer on stdin
   kitchen wait id                 wait for a result or a status update
@@ -50,21 +51,22 @@ type Config struct {
 	Chef, Claude, Codex, Policy, Test, UI string
 }
 type Job struct {
-	Saved                                 string
-	RetryMissing                          bool `json:"-"`
-	ID, Repo, Base, BaseRef, Origin, Goal string
-	Config                                Config
-	Plan                                  *Plan
-	Notes                                 []string
-	Tasks                                 []string
-	Candidate                             string
-	Round, Refreshes                      int
-	Reports                               []Report
-	Phase, Problem, PR                    string
-	Updated                               time.Time
-	dir                                   string
-	panes                                 layout
-	slots                                 chan struct{}
+	repository
+	Repositories     []repository `json:",omitempty"`
+	Releasing        bool         `json:",omitempty"`
+	RetryMissing     bool         `json:"-"`
+	ID, Goal         string
+	Config           Config
+	Plan             *Plan
+	Notes            []string
+	Tasks            []string
+	Round, Refreshes int
+	Reports          []Report
+	Phase, Problem   string
+	Updated          time.Time
+	dir              string
+	panes            layout
+	slots            chan struct{}
 }
 
 func (j *Job) branch() string       { return "kitchen/" + j.ID }
@@ -130,6 +132,9 @@ func load(id string) (*Job, error) {
 		return nil, errors.New("state does not match run ID")
 	}
 	j.dir = dir
+	if e = j.validateProject(); e != nil {
+		return nil, e
+	}
 	return &j, nil
 }
 func (j *Job) lock() (*os.File, error) {
@@ -150,8 +155,25 @@ func status(id string) error {
 			return e
 		}
 		fmt.Printf("%s  %s\n%s\n%s\nbranch: %s   fixes: %d/%d\nlogs: %s\n", j.ID, j.Phase, j.Repo, j.Goal, j.branch(), j.Round, j.Config.Fixes, j.dir)
-		if j.Saved != "" && j.Phase != "done" {
-			fmt.Println("recovery:", j.recovery(), j.Saved)
+		for _, r := range j.targets() {
+			if r.Name != "" {
+				state := "pending"
+				if r.Candidate != "" {
+					state = r.Candidate
+				}
+				if r.ReadOnly {
+					state += " (read only)"
+				} else if r.Published {
+					state += " (published)"
+				}
+				fmt.Println(r.label() + state)
+			}
+			if r.Saved != "" && j.Phase != "done" && j.Phase != "cleaned" {
+				fmt.Println(r.label()+"recovery:", j.recovery(), r.Saved)
+			}
+			if r.PR != "" {
+				fmt.Println(r.label() + r.PR)
+			}
 		}
 		printPanels(j)
 		if e := j.printDecisions(false); e != nil {
@@ -173,17 +195,14 @@ func status(id string) error {
 				if t.NeedsDesign {
 					deps += "  + Figma"
 				}
-				fmt.Printf("  %2d  %s  %-7s %s%s\n", i+1, sha, t.Agent, t.Task, deps)
+				fmt.Printf("  %2d  %s  %-7s %s%s\n", i+1, sha, t.Agent, j.target(t.Repo).label()+t.Task, deps)
 			}
 		}
 		for _, r := range j.Reports {
-			fmt.Printf("  %s  %s  %s\n", r.Name, r.Status, r.Detail)
+			fmt.Printf("  %s  %s  %s\n", r.display(), r.Status, r.Detail)
 		}
 		if j.Problem != "" {
 			fmt.Println(j.Problem)
-		}
-		if j.PR != "" {
-			fmt.Println(j.PR)
 		}
 		return nil
 	}
@@ -275,7 +294,7 @@ func options(ctx context.Context, args []string) (Config, string, error) {
 	fs.IntVar(&c.Minutes, "minutes", 45, "timeout per agent or test in minutes (1–1440)")
 	fs.StringVar(&c.Policy, "workers", "mixed", "mixed, claude or codex")
 	fs.StringVar(&c.UI, "ui", "", "additional required UI checks, comma-separated: web,ios,macos")
-	fs.StringVar(&c.Test, "test", "", "exact command for automated checks (sh -c)")
+	fs.StringVar(&c.Test, "test", "", "exact command in each changed repository (sh -c)")
 	fs.StringVar(&c.Chef, "chef-model", env("KITCHEN_CHEF", "claude-mythos-5-2"), "Claude planner model")
 	fs.StringVar(&c.Claude, "claude-model", env("KITCHEN_CLAUDE", "claude-opus-5-5"), "Claude worker and reviewer model")
 	fs.StringVar(&c.Codex, "codex-model", env("KITCHEN_CODEX", "gpt-6.3-astra"), "Codex worker, reviewer and tester model")
@@ -301,39 +320,33 @@ func options(ctx context.Context, args []string) (Config, string, error) {
 	return c, strings.TrimSpace(strings.Join(fs.Args(), " ")), nil
 }
 func createJob(ctx context.Context, c Config, req request) (*Job, error) {
+	p, e := discover(ctx, ".")
+	if e != nil {
+		return nil, e
+	}
+	return p.createJob(ctx, c, req)
+}
+func (p project) createJob(ctx context.Context, c Config, req request) (*Job, error) {
 	goal := strings.TrimSpace(req.Goal)
 	if goal == "" || len(goal) > 65536 {
 		return nil, errors.New("provide a goal of 1 to 65536 bytes")
 	}
-	repo, e := git(ctx, ".", "rev-parse", "--show-toplevel")
-	if e != nil {
-		return nil, e
-	}
-	if !filepath.IsAbs(root()) || within(repo, root()) {
+	if !filepath.IsAbs(root()) || within(p.Root, root()) {
 		return nil, errors.New("KITCHEN_STATE_DIR must be absolute and outside the project")
 	}
 	var b [4]byte
-	if _, e = rand.Read(b[:]); e != nil {
+	if _, e := rand.Read(b[:]); e != nil {
 		return nil, e
 	}
-	j := &Job{ID: time.Now().Format("20060102-150405-") + hex.EncodeToString(b[:]), Goal: goal, Config: c, Repo: repo}
+	j := &Job{ID: time.Now().Format("20060102-150405-") + hex.EncodeToString(b[:]), Goal: goal, Config: c}
+	if e := p.bind(j, req.Plan); e != nil {
+		return nil, e
+	}
 	if e := j.setPlan(req.Plan); e != nil {
 		return nil, e
 	}
 	j.dir = filepath.Join(root(), j.ID)
-	j.BaseRef = "HEAD"
-	if !c.Local {
-		if _, e = command(ctx, repo, "gh", "auth", "status", "--active"); e != nil {
-			return nil, e
-		}
-		j.Origin, e = originID(ctx, repo)
-		if e != nil {
-			return nil, e
-		}
-		j.BaseRef, j.Base, e = remoteBase(ctx, repo)
-	} else {
-		j.Base, e = git(ctx, repo, "rev-parse", "--verify", "HEAD")
-	}
+	e := j.initialize(ctx)
 	if e != nil {
 		return nil, e
 	}
@@ -459,6 +472,19 @@ func cli(ctx context.Context, a []string) error {
 		return nil
 	case "-h", "--help", "help":
 		fmt.Print(usage)
+		return nil
+	case "repos":
+		if len(a) != 1 {
+			break
+		}
+		p, e := discover(ctx, ".")
+		if e != nil {
+			return e
+		}
+		fmt.Println(p.Root)
+		for _, name := range p.names() {
+			fmt.Println("  " + name)
+		}
 		return nil
 	case "cache":
 		return cacheCLI(ctx, a[1:])

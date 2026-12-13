@@ -11,22 +11,17 @@ import (
 )
 
 func (j *Job) releaseTree(ctx context.Context, dir string) {
-	if filepath.Dir(dir) != j.path("trees") {
-		return
-	}
-	if _, e := os.Lstat(filepath.Join(dir, ".git")); e != nil {
-		return
-	}
-	if _, e := git(ctx, dir, "symbolic-ref", "-q", "HEAD"); e == nil {
+	group := j.treeRoot(dir)
+	if group == "" {
 		return
 	}
 	for _, p := range panels(j) {
-		if p.Dir == dir {
+		if j.treeRoot(p.Dir) == group {
 			return
 		}
 	}
-	if e := j.worktree(ctx, "remove", dir); e != nil {
-		fmt.Println("Retained checkout:", dir, e)
+	if e := j.removeGroup(ctx, group, false); e != nil {
+		fmt.Println("Retained checkout:", group, e)
 	}
 }
 
@@ -115,7 +110,7 @@ func (j *Job) restoreLayout(ctx context.Context) {
 }
 
 func (j *Job) recovery() string { return "kitchen-recovery/" + j.ID }
-func (j *Job) checkpoint(ctx context.Context) error {
+func (j target) checkpoint(ctx context.Context) error {
 	if j.Candidate == "" {
 		return errors.New("missing candidate")
 	}
@@ -136,7 +131,7 @@ func (j *Job) checkpoint(ctx context.Context) error {
 				return errors.New("recovery branch checked out, refusing to move it")
 			}
 		}
-		if e = save(j.path("run.json"), j); e != nil {
+		if e = save(j.path("run.json"), j.Job); e != nil {
 			return e
 		}
 		if _, e = git(ctx, j.Repo, "update-ref", ref, j.Candidate, current); e != nil {
@@ -144,11 +139,11 @@ func (j *Job) checkpoint(ctx context.Context) error {
 		}
 	}
 	j.Saved = j.Candidate
-	return save(j.path("run.json"), j)
+	return save(j.path("run.json"), j.Job)
 }
 
 func (j *Job) pinTask(ctx context.Context, i int, sha string) error {
-	_, e := git(ctx, j.Repo, "update-ref", fmt.Sprintf("refs/kitchen/%s/task-%d", j.ID, i+1), sha)
+	_, e := git(ctx, j.target(j.Plan.Tasks[i].Repo).Repo, "update-ref", fmt.Sprintf("refs/kitchen/%s/task-%d", j.ID, i+1), sha)
 	return e
 }
 
@@ -179,7 +174,14 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 				if _, e = fmt.Sscanf(p.Role, "worker-%d", &n); e != nil || n < 1 || n > len(j.Tasks) {
 					return errors.New("invalid worker role")
 				}
-				if j.Tasks[n-1] == "" && j.Candidate == "" {
+				r := j.target(j.Plan.Tasks[n-1].Repo)
+				if !r.owns(p.Dir) {
+					return errors.New("worker handoff repository changed")
+				}
+				if e := j.verifyGroup(ctx, filepath.Dir(p.Dir), r.Name, p.Peers); e != nil {
+					return e
+				}
+				if j.Tasks[n-1] == "" && r.Candidate == "" {
 					sha, err := record(ctx, p.Dir, p.Revision, fmt.Sprintf("%s (task %d)", j.Plan.Title, n))
 					if err != nil {
 						return err
@@ -191,7 +193,7 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 					if err = save(j.path("run.json"), j); err != nil {
 						return err
 					}
-				} else if j.Candidate == p.Revision {
+				} else if r.Candidate == p.Revision {
 					var sha string
 					var err error
 					if j.Phase == "confirming decisions" || p.Recheck {
@@ -202,16 +204,16 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 					if err != nil {
 						return err
 					}
-					j.Candidate = sha
-					if err = j.checkpoint(ctx); err != nil {
+					r.Candidate = sha
+					if err = r.checkpoint(ctx); err != nil {
 						return err
 					}
 				}
 			}
-		} else if p.Role == "designer" && j.Candidate == "" {
+		} else if p.Role == "designer" && j.designer().Candidate == "" {
 			var d design
 			if decode(b, &d) == nil && d.Status == "PASS" {
-				if e = pristine(ctx, p.Dir, j.Base); e != nil {
+				if e = pristine(ctx, p.Dir, j.designer().Base); e != nil {
 					return e
 				}
 				if e = d.validate(); e != nil {
@@ -235,7 +237,7 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 	return nil
 }
 
-func (j *Job) dropPins(ctx context.Context) {
+func (j target) dropPins(ctx context.Context) {
 	if !validID.MatchString(j.ID) {
 		return
 	}

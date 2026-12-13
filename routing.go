@@ -8,8 +8,11 @@ import (
 )
 
 func (j *Job) fixOwner(ctx context.Context, f Report) int {
-	best, score := 0, 0
+	best, score := -1, -1
 	for i, t := range j.Plan.Tasks {
+		if t.Repo != f.Repo {
+			continue
+		}
 		points := 0
 		if t.NeedsDesign && (strings.HasPrefix(f.Name, "ui-") || f.Name == "figma-review") {
 			points = 2
@@ -20,7 +23,7 @@ func (j *Job) fixOwner(ctx context.Context, f Report) int {
 			}
 		}
 		if sha := j.Tasks[i]; sha != "" {
-			files, e := git(ctx, j.Repo, "diff", "--name-only", "-z", sha+"^", sha)
+			files, e := git(ctx, j.target(t.Repo).Repo, "diff", "--name-only", "-z", sha+"^", sha)
 			if e == nil {
 				paths := strings.Split(strings.TrimSuffix(files, "\x00"), "\x00")
 				matches := 0
@@ -46,6 +49,9 @@ func (j *Job) repair(ctx context.Context, failures []Report) error {
 	groups := make([][]Report, len(j.Tasks))
 	for _, f := range failures {
 		owner := j.fixOwner(ctx, f)
+		if owner < 0 {
+			return fmt.Errorf("no assigned worker for %s", f.display())
+		}
 		groups[owner] = append(groups[owner], f)
 	}
 	j.Round++
@@ -53,21 +59,22 @@ func (j *Job) repair(ctx context.Context, failures []Report) error {
 		if len(group) == 0 {
 			continue
 		}
-		role := fmt.Sprintf("worker-%d", owner+1)
-		dir, e := j.taskTree(ctx, role, j.Candidate)
+		role := workerName(owner)
+		r := j.target(j.Plan.Tasks[owner].Repo)
+		dir, e := r.taskTree(ctx, role, r.Candidate)
 		if e != nil {
 			return e
 		}
-		ids, e := j.implement(ctx, dir, role, j.Plan.Tasks[owner].Agent, "Correct the following verified problems without weakening tests. Check which issues remain after earlier fixes and add regression coverage.\n"+stringify(group))
+		ids, e := r.work(ctx, dir, role, j.Plan.Tasks[owner].Agent, "Correct the following verified problems without weakening tests. Check which issues remain after earlier fixes and add regression coverage.\n"+stringify(group), j.revisions())
 		if e != nil {
 			return e
 		}
-		next, e := record(ctx, dir, j.Candidate, "Fix verification findings")
+		next, e := record(ctx, dir, r.Candidate, "Fix verification findings")
 		if e != nil {
 			return e
 		}
-		j.Candidate = next
-		if e = j.checkpoint(ctx); e != nil {
+		r.Candidate = next
+		if e = r.checkpoint(ctx); e != nil {
 			return e
 		}
 		if e = j.acknowledge(ctx, role, ids); e != nil {
@@ -78,28 +85,55 @@ func (j *Job) repair(ctx context.Context, failures []Report) error {
 	return nil
 }
 
-func (j *Job) inspect(ctx context.Context) []Report {
-	var core, ui []check
-	for _, c := range j.checks() {
-		if strings.HasPrefix(c.name, "ui-") {
-			ui = append(ui, c)
-		} else {
-			core = append(core, c)
+func (r target) checkName(name string) string {
+	role := fmt.Sprintf("r%d-%s", r.Round, name)
+	for i, repo := range r.Repositories {
+		if repo.Name == r.Name {
+			return fmt.Sprintf("%s-%d", role, i+1)
 		}
 	}
-	results := make([]Report, 0, len(core)+len(ui)+1)
-	for _, group := range [][]check{core, ui} {
+	return role
+}
+
+func (j *Job) inspect(ctx context.Context) []Report {
+	type assignment struct {
+		target
+		check
+	}
+	var core, ui []assignment
+	for _, r := range j.targets() {
+		if r.ReadOnly {
+			continue
+		}
+		for _, c := range r.checks() {
+			item := assignment{r, c}
+			if strings.HasPrefix(c.name, "ui-") {
+				ui = append(ui, item)
+			} else {
+				core = append(core, item)
+			}
+		}
+	}
+	var results []Report
+	for i, group := range [][]assignment{core, ui} {
 		batch := make([]Report, len(group))
-		parallel(ctx, len(group), j.Config.Jobs, func(i int) { batch[i] = j.checked(ctx, group[i]) })
+		parallel(ctx, len(group), j.Config.Jobs, func(k int) { batch[k] = group[k].checked(ctx, group[k].check) })
 		results = append(results, batch...)
 		for _, r := range batch {
 			if r.Status != "PASS" {
 				return results
 			}
 		}
+		if i == 0 && len(j.Repositories) > 1 && ctx.Err() == nil {
+			combined := j.integration(ctx)
+			results = append(results, combined)
+			if combined.Status != "PASS" {
+				return results
+			}
+		}
 	}
 	if j.Plan.Design != "" && ctx.Err() == nil {
-		results = append(results, j.compare(ctx, results))
+		results = append(results, j.designer().compare(ctx, results))
 	}
 	return results
 }

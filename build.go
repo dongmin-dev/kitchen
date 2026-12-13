@@ -214,7 +214,7 @@ mv "$1" Kitchen.app`
 
 const toolchainProbe = "set -e; xcodebuild -version; uname -m; node --version; npm --version; pod --version"
 
-func (j *Job) expo(ctx context.Context, dir string) (string, error) {
+func (j target) expo(ctx context.Context, dir string) (string, error) {
 	log, e := os.CreateTemp(j.dir, "expo-*.log")
 	if e != nil {
 		return "", e

@@ -30,31 +30,71 @@ func git(ctx context.Context, dir string, a ...string) (string, error) {
 	return command(ctx, dir, append([]string{"git"}, a...)...)
 }
 func originID(ctx context.Context, repo string) (string, error) {
-	url, e := git(ctx, repo, "remote", "get-url", "--push", "origin")
+	url, e := git(ctx, repo, "remote", "get-url", "--push", "--all", "origin")
 	if e != nil {
 		return "", e
 	}
+	if url == "" || strings.ContainsAny(url, "\r\n") {
+		return "", errors.New("origin must have exactly one push destination")
+	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(url))), nil
 }
+
+type remoteRefs struct {
+	branch, base, result string
+}
+
+func remoteHeads(ctx context.Context, repo, result string) (remoteRefs, error) {
+	var refs remoteRefs
+	args := []string{"ls-remote", "--symref", "origin", "HEAD"}
+	if result != "" {
+		args = append(args, result)
+	}
+	raw, e := git(ctx, repo, args...)
+	if e != nil {
+		return refs, e
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		value, ref, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		switch ref {
+		case "HEAD":
+			if branch, ok := strings.CutPrefix(value, "ref: refs/heads/"); ok {
+				refs.branch = branch
+			} else {
+				refs.base = value
+			}
+		case result:
+			refs.result = value
+		}
+	}
+	if refs.branch == "" || refs.base == "" {
+		return refs, errors.New("origin needs a default branch with a commit")
+	}
+	return refs, nil
+}
+
 func remoteBase(ctx context.Context, repo string) (string, string, error) {
-	ref, e := git(ctx, repo, "ls-remote", "--symref", "origin", "HEAD")
+	refs, e := remoteHeads(ctx, repo, "")
 	if e != nil {
 		return "", "", e
 	}
-	fields := strings.Fields(ref)
-	if len(fields) < 5 || fields[0] != "ref:" || !strings.HasPrefix(fields[1], "refs/heads/") {
-		return "", "", errors.New("origin needs a default branch with a commit")
+	verify := func() (string, error) { return git(ctx, repo, "rev-parse", "--verify", refs.base+"^{commit}") }
+	sha, e := verify()
+	if e != nil {
+		if _, e = git(ctx, repo, "fetch", "--no-tags", "origin", "refs/heads/"+refs.branch); e != nil {
+			return "", "", e
+		}
+		sha, e = verify()
 	}
-	if _, e = git(ctx, repo, "fetch", "--no-tags", "origin", fields[1]); e != nil {
-		return "", "", e
-	}
-	sha, e := git(ctx, repo, "rev-parse", "--verify", fields[3]+"^{commit}")
-	return strings.TrimPrefix(fields[1], "refs/heads/"), sha, e
+	return refs.branch, sha, e
 }
 
 // Git can enumerate a sibling while its commondir is only partially
 // initialized.
-func (j *Job) worktree(ctx context.Context, args ...string) error {
+func (j target) worktree(ctx context.Context, args ...string) error {
 	common, err := git(ctx, j.Repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return err
@@ -72,7 +112,7 @@ func (j *Job) worktree(ctx context.Context, args ...string) error {
 	return err
 }
 
-func (j *Job) tree(ctx context.Context, label, sha string) (string, error) {
+func (j target) tree(ctx context.Context, label, sha string) (string, error) {
 	parent := j.path("trees")
 	if e := os.MkdirAll(parent, 0700); e != nil {
 		return "", e
@@ -81,7 +121,14 @@ func (j *Job) tree(ctx context.Context, label, sha string) (string, error) {
 	if e != nil {
 		return "", e
 	}
+	group := dir
+	if j.Name != "" {
+		dir = filepath.Join(group, j.Name)
+	}
 	if e = j.worktree(ctx, "add", "--detach", dir, sha); e != nil {
+		if group != dir {
+			defer os.Remove(group)
+		}
 		_ = os.Remove(dir)
 		return "", e
 	}
@@ -128,12 +175,35 @@ func record(ctx context.Context, dir, base, msg string) (string, error) {
 	}
 	return head, pristine(ctx, dir, head)
 }
-func (j *Job) combine(ctx context.Context, commits []string) (string, error) {
+func (j target) combine(ctx context.Context, commits []string) (string, error) {
 	if len(commits) == 0 {
 		return j.Base, nil
 	}
 	if len(commits) == 1 {
 		return commits[0], nil
+	}
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(stringify([]any{j.Name, j.Base, commits}))))
+	ref := "refs/kitchen/" + j.ID + "/integrations/" + key
+	file, e := os.OpenFile(j.path("integration-"+key+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return "", e
+	}
+	lock, e := takeLock(ctx, file, 50*time.Millisecond)
+	if e != nil {
+		return "", e
+	}
+	defer lock.Close()
+	existing, e := git(ctx, j.Repo, "for-each-ref", "--format=%(objectname)", ref)
+	if e != nil {
+		return "", e
+	}
+	if existing != "" {
+		for _, sha := range commits {
+			if _, e := git(ctx, j.Repo, "merge-base", "--is-ancestor", sha, existing); e != nil {
+				return "", errors.New("saved integration changed")
+			}
+		}
+		return existing, nil
 	}
 	dir, e := j.tree(ctx, "integrate", j.Base)
 	if e != nil {
@@ -148,7 +218,14 @@ func (j *Job) combine(ctx context.Context, commits []string) (string, error) {
 		if err != nil || files == "" {
 			return "", e
 		}
-		if _, e = j.implement(ctx, dir, "conflict", j.Plan.Tasks[0].Agent, "Resolve ONLY the current merge conflicts, preserving both tasks. Do not commit. Files:\n"+files); e != nil {
+		provider := j.Plan.Tasks[0].Agent
+		for _, task := range j.Plan.Tasks {
+			if task.Repo == j.Name {
+				provider = task.Agent
+				break
+			}
+		}
+		if _, e = j.implement(ctx, dir, "conflict", provider, "Resolve ONLY the current merge conflicts, preserving both tasks. Do not commit. Files:\n"+files, nil); e != nil {
 			return "", e
 		}
 		if _, e = git(ctx, dir, "add", "-u"); e != nil {
@@ -173,14 +250,14 @@ func (j *Job) combine(ctx context.Context, commits []string) (string, error) {
 	if err := pristine(ctx, dir, head); err != nil {
 		return "", err
 	}
-	if _, err := git(ctx, j.Repo, "update-ref", "refs/kitchen/"+j.ID+"/integrations/"+head, head); err != nil {
+	if _, err := git(ctx, j.Repo, "update-ref", ref, head, ""); err != nil {
 		return "", err
 	}
 	j.releaseTree(ctx, dir)
 	return head, nil
 }
 
-func (j *Job) refresh(ctx context.Context) (bool, error) {
+func (j target) refresh(ctx context.Context) (bool, error) {
 	if j.Config.Local {
 		return false, nil
 	}
@@ -206,6 +283,11 @@ func (j *Job) refresh(ctx context.Context) (bool, error) {
 	}
 	if _, e = git(ctx, j.Repo, "merge-base", "--is-ancestor", j.Base, sha); e != nil {
 		return false, errors.New("default branch history changed, start a fresh run")
+	}
+	if j.ReadOnly {
+		j.Base = sha
+		j.Candidate = sha
+		return true, nil
 	}
 	if e = j.mark("updating base"); e != nil {
 		return false, e
@@ -233,14 +315,20 @@ func (j *Job) refresh(ctx context.Context) (bool, error) {
 	}
 	j.Candidate = head
 	j.Base = sha
-	j.Refreshes++
 	if e = j.checkpoint(ctx); e != nil {
 		return false, e
 	}
 	j.releaseTree(ctx, dir)
 	return true, nil
 }
-func (j *Job) publish(ctx context.Context) error {
+func (j target) publish(ctx context.Context, destination string) error {
+	pending := false
+	if !j.Config.Local {
+		var e error
+		if pending, e = j.needsPush(ctx); e != nil {
+			return e
+		}
+	}
 	ref := "refs/heads/" + j.branch()
 	current, e := git(ctx, j.Repo, "for-each-ref", "--format=%(objectname)", ref)
 	if e != nil {
@@ -256,22 +344,10 @@ func (j *Job) publish(ctx context.Context) error {
 	if j.Config.Local {
 		return nil
 	}
-	id, e := originID(ctx, j.Repo)
-	if e != nil {
-		return e
-	}
-	if id != j.Origin {
-		return errors.New("origin changed, publication stopped")
-	}
-	base, sha, e := remoteBase(ctx, j.Repo)
-	if e != nil {
-		return e
-	}
-	if base != j.BaseRef || sha != j.Base {
-		return errors.New("default branch advanced, start a fresh run against the new base")
-	}
-	if _, e = git(ctx, j.Repo, "push", "origin", j.Candidate+":"+ref); e != nil {
-		return e
+	if pending {
+		if _, e = git(ctx, j.Repo, "push", "origin", j.Candidate+":"+ref); e != nil {
+			return e
+		}
 	}
 	remote, e := git(ctx, j.Repo, "ls-remote", "origin", ref)
 	if e != nil {
@@ -280,16 +356,8 @@ func (j *Job) publish(ctx context.Context) error {
 	if !strings.HasPrefix(remote, j.Candidate+"\t") {
 		return errors.New("pushed revision differs from verified revision")
 	}
-	repo, e := git(ctx, j.Repo, "remote", "get-url", "--push", "origin")
-	if e != nil {
-		return e
-	}
-	// Resolve the push target explicitly even when gh has a different default repo.
-	target, e := command(ctx, j.Repo, "gh", "repo", "view", repo, "--json", "nameWithOwner", "--jq", ".nameWithOwner")
-	if e != nil {
-		return e
-	}
-	url, e := command(ctx, j.Repo, "gh", "pr", "list", "--repo", target, "--base", base, "--head", j.branch(), "--state", "open", "--json", "url", "--jq", ".[0].url // empty")
+	query := fmt.Sprintf(`map(select(.headRefOid == "%s" and (.isCrossRepository | not))) | .[0].url // empty`, j.Candidate)
+	url, e := command(ctx, j.Repo, "gh", "pr", "list", "--repo", destination, "--base", j.BaseRef, "--head", j.branch(), "--state", "open", "--json", "url,headRefOid,isCrossRepository", "--jq", query)
 	if e != nil {
 		return e
 	}
@@ -297,13 +365,19 @@ func (j *Job) publish(ctx context.Context) error {
 		var body strings.Builder
 		fmt.Fprintf(&body, "## Changes\n\n%s\n\n## Verification\n\nCommit %s\n\n", j.Plan.Title, j.Candidate)
 		for _, r := range j.Reports {
+			if r.Repo != j.Name && r.Name != "integration" && r.Name != "figma-review" {
+				continue
+			}
 			fmt.Fprintf(&body, "- %s · %s\n", r.Name, r.Status)
 		}
 		path := j.path("pr.md")
+		if j.Name != "" {
+			path = j.path(j.checkName("pr") + ".md")
+		}
 		if e = os.WriteFile(path, []byte(body.String()), 0600); e != nil {
 			return e
 		}
-		url, e = command(ctx, j.Repo, "gh", "pr", "create", "--repo", target, "--head", j.branch(), "--base", base, "--title", j.Plan.Title, "--body-file", path)
+		url, e = command(ctx, j.Repo, "gh", "pr", "create", "--repo", destination, "--head", j.branch(), "--base", j.BaseRef, "--title", j.Plan.Title, "--body-file", path)
 		if e != nil {
 			return e
 		}
@@ -314,6 +388,19 @@ func (j *Job) publish(ctx context.Context) error {
 	j.PR = url
 	return nil
 }
+func (j target) destination(ctx context.Context) (string, error) {
+	repo, e := git(ctx, j.Repo, "remote", "get-url", "--push", "origin")
+	if e != nil {
+		return "", e
+	}
+	// Resolve the push target explicitly even when gh has a different default repo.
+	name, e := command(ctx, j.Repo, "gh", "repo", "view", repo, "--json", "nameWithOwner", "--jq", ".nameWithOwner")
+	if e == nil && !strings.Contains(name, "/") {
+		return "", errors.New("unknown GitHub repository")
+	}
+	return name, e
+}
+
 func (j *Job) clean(ctx context.Context) error { return j.cleanup(ctx, false, false) }
 func (j *Job) cleanup(ctx context.Context, discard, purge bool) error {
 	f, e := j.lock()
@@ -346,20 +433,16 @@ func (j *Job) cleanup(ctx context.Context, discard, purge bool) error {
 				continue
 			}
 			dir := filepath.Join(j.path("trees"), d.Name())
-			args := []string{"remove"}
-			if discard {
-				args = append(args, "--force")
-			}
-			if e = j.worktree(ctx, append(args, dir)...); e != nil {
-				if er := os.Remove(dir); er != nil && !os.IsNotExist(er) {
-					errs = append(errs, e)
-				}
+			if e = j.removeGroup(ctx, dir, discard); e != nil {
+				errs = append(errs, e)
 			}
 		}
 		if len(errs) > 0 {
 			return errors.Join(errs...)
 		}
-		j.dropPins(ctx)
+		for _, r := range j.targets() {
+			r.dropPins(ctx)
+		}
 		if e = j.mark("cleaned"); e != nil {
 			return e
 		}

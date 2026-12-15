@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 func (j *Job) treeRoot(dir string) string {
@@ -242,11 +241,8 @@ func (j *Job) roleLabel(role string) string {
 	if len(j.Repositories) == 0 {
 		return ""
 	}
-	if strings.HasPrefix(role, "worker-") {
-		var n int
-		if _, e := fmt.Sscanf(role, "worker-%d", &n); e == nil && n >= 1 && n <= len(j.Tasks) {
-			return j.target(j.Plan.Tasks[n-1].Repo).label()
-		}
+	if i, ok := j.workerTask(role); ok {
+		return j.target(j.Plan.Tasks[i].Repo).label()
 	}
 	return ""
 }

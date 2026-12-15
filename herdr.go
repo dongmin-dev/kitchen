@@ -89,9 +89,9 @@ func (j *Job) openPanel(ctx context.Context, dir string, p *panel) error {
 	switch {
 	case p.Role == "designer":
 		group = "Design"
-	case strings.HasPrefix(p.Role, "worker-"):
+	case isWorker(p.Role):
 		group = "Workers"
-	case strings.HasPrefix(p.Role, "r"):
+	case isCheck(p.Role):
 		group = fmt.Sprintf("Checks %d.%d", j.Refreshes, j.Round+1)
 
 	}
@@ -364,7 +364,7 @@ func (j *Job) agentTurn(ctx context.Context, dir, name, provider, effort, prompt
 	}
 	p.Pending = result
 	p.Recheck = j.Phase == "confirming decisions"
-	if strings.HasPrefix(name, "worker-") {
+	if isWorker(name) {
 		if p.Revision, err = git(ctx, dir, "rev-parse", "HEAD"); err != nil {
 			return err
 		}

@@ -115,86 +115,101 @@ func (j target) verify(ctx context.Context, c check) (r Report) {
 		c.role = role + " " + c.role
 	}
 	if c.name == "tests" && j.Config.Test != "" {
-		f, e := os.CreateTemp(j.dir, "tests-*.log")
-		if e != nil {
+		log, e := j.runTestCommand(ctx, dir)
+		switch {
+		case log == "":
 			r.Detail = e.Error()
 			return
-		}
-		defer f.Close()
-		cmd := process(ctx, dir, "/bin/sh", "-c", j.Config.Test)
-		cmd.Stdout = f
-		cmd.Stderr = f
-		e = cmd.Run()
-		if e == nil {
+		case e == nil:
 			r.Status = "PASS"
-			r.Detail = "Command exited 0. Log: " + f.Name()
-		} else if ctx.Err() != nil {
+			r.Detail = "Command exited 0. Log: " + log
+		case ctx.Err() != nil:
 			r.Detail = ctx.Err().Error()
-		} else {
-			c.role = fmt.Sprintf("The required command %q exited unsuccessfully. Inspect %s to classify as FAIL for product defects, BLOCKED for setup problems or ERROR for tool issues. Never return PASS.", j.Config.Test, f.Name())
+		default:
+			c.role = fmt.Sprintf("The required command %q exited unsuccessfully. Inspect %s to classify as FAIL for product defects, BLOCKED for setup problems or ERROR for tool issues. Never return PASS.", j.Config.Test, log)
 		}
 	}
 	if r.Detail == "" {
-		evidence, e := os.MkdirTemp(j.dir, c.name+"-evidence-")
-		if e != nil {
-			r.Detail = e.Error()
-			return
-		}
-		if c.name == "tests" {
-			scratch, err := os.MkdirTemp(j.dir, "test-build-")
-			if err != nil {
-				r.Detail = err.Error()
-				return
-			}
-			info, err := os.Lstat(evidence)
-			if err != nil {
-				r.Detail = err.Error()
-				return
-			}
-			defer func() {
-				if err := cleanTestOutputs(scratch, evidence, info); err != nil {
-					r.Status = "ERROR"
-					r.Detail += " Test cleanup: " + err.Error()
-				}
-			}()
-			c.role += "\nDisposable build directory: " + scratch + "\nKeep build products, exports, dependencies and caches in the disposable directory or ignored checkout paths. Save logs, screenshots and diagnostics at the top level of the evidence directory. Its export, web, ios, dist, build and node_modules subdirectories are reserved for disposable builds and removed after the check.\n"
-		}
-		prompt := j.brief() + j.scope(heads) + fmt.Sprintf("Inspect git diff %s..%s. Run ID %s. Evidence directory: %s\n", j.Base, j.Candidate, j.ID, evidence) + c.role + verdict
-		effort := "medium"
-		if strings.HasPrefix(c.name, "review-") {
-			effort = "high"
-		}
-		var answer Report
-		e = j.agent(ctx, dir, j.checkName(c.name), c.provider, effort, prompt, reportSchema, &answer)
-		if e != nil {
-			r.Detail = e.Error()
-			return
-		}
-		switch answer.Status {
-		case "PASS", "FAIL", "BLOCKED", "SKIPPED", "ERROR":
-		default:
-			r.Detail = "unknown verdict"
-			return
-		}
-		if strings.TrimSpace(answer.Detail) == "" {
-			r.Detail = "no evidence"
-			return
-		}
-		if answer.Status == "PASS" && c.name == "tests" && j.Config.Test != "" {
-			r.Detail = "test command failed, refusing agent override"
-			return
-		}
-		if answer.Status == "PASS" && strings.HasPrefix(c.name, "ui-") && len(pictures(evidence)) == 0 {
-			r.Status = "BLOCKED"
-			r.Detail = "no screenshot produced"
-			return
+		answer, accepted := j.askCheck(ctx, dir, c, heads)
+		if !accepted {
+			return answer
 		}
 		r = answer
-		r.Evidence = evidence
 	}
 	if e = pristine(ctx, dir, j.Candidate); e != nil {
 		r.Status = "ERROR"
 		r.Detail = e.Error()
+	}
+	return
+}
+
+func (j target) runTestCommand(ctx context.Context, dir string) (log string, err error) {
+	f, err := os.CreateTemp(j.dir, "tests-*.log")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	cmd := process(ctx, dir, "/bin/sh", "-c", j.Config.Test)
+	cmd.Stdout = f
+	cmd.Stderr = f
+	return f.Name(), cmd.Run()
+}
+
+func (j target) askCheck(ctx context.Context, dir string, c check, heads map[string]string) (r Report, accepted bool) {
+	r.Status = "ERROR"
+	evidence, e := os.MkdirTemp(j.dir, c.name+"-evidence-")
+	if e != nil {
+		r.Detail = e.Error()
+		return
+	}
+	if c.name == "tests" {
+		scratch, err := os.MkdirTemp(j.dir, "test-build-")
+		if err != nil {
+			r.Detail = err.Error()
+			return
+		}
+		info, err := os.Lstat(evidence)
+		if err != nil {
+			r.Detail = err.Error()
+			return
+		}
+		defer func() {
+			if err := cleanTestOutputs(scratch, evidence, info); err != nil {
+				r.Status = "ERROR"
+				r.Detail += " Test cleanup: " + err.Error()
+			}
+		}()
+		c.role += "\nDisposable build directory: " + scratch + "\nKeep build products, exports, dependencies and caches in the disposable directory or ignored checkout paths. Save logs, screenshots and diagnostics at the top level of the evidence directory. Its export, web, ios, dist, build and node_modules subdirectories are reserved for disposable builds and removed after the check.\n"
+	}
+	prompt := j.brief() + j.scope(heads) + fmt.Sprintf("Inspect git diff %s..%s. Run ID %s. Evidence directory: %s\n", j.Base, j.Candidate, j.ID, evidence) + c.role + verdict
+	effort := "medium"
+	if strings.HasPrefix(c.name, "review-") {
+		effort = "high"
+	}
+	var answer Report
+	if e = j.agent(ctx, dir, j.checkName(c.name), c.provider, effort, prompt, reportSchema, &answer); e != nil {
+		r.Detail = e.Error()
+		return
+	}
+	testCommandFailed := c.name == "tests" && j.Config.Test != ""
+	missingScreenshot := strings.HasPrefix(c.name, "ui-") && len(pictures(evidence)) == 0
+	switch answer.Status {
+	case "PASS", "FAIL", "BLOCKED", "SKIPPED", "ERROR":
+	default:
+		r.Detail = "unknown verdict"
+		return
+	}
+	switch {
+	case strings.TrimSpace(answer.Detail) == "":
+		r.Detail = "no evidence"
+	case answer.Status == "PASS" && testCommandFailed:
+		r.Detail = "test command failed, refusing agent override"
+	case answer.Status == "PASS" && missingScreenshot:
+		r.Status = "BLOCKED"
+		r.Detail = "no screenshot produced"
+	default:
+		answer.Evidence = evidence
+		return answer, true
 	}
 	return
 }

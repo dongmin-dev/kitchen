@@ -86,9 +86,8 @@ func (j *Job) trimWorkers(ctx context.Context, final bool) {
 			if p.Role == "designer" {
 				continue
 			}
-			if strings.HasPrefix(p.Role, "worker-") {
-				var n int
-				if _, err := fmt.Sscanf(p.Role, "worker-%d", &n); err != nil || n < 1 || n > len(j.Tasks) || j.Tasks[n-1] == "" {
+			if isWorker(p.Role) {
+				if i, ok := j.workerTask(p.Role); !ok || j.Tasks[i] == "" {
 					continue
 				}
 				if left > 0 {
@@ -176,29 +175,29 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 			if !retry && !(agentGone && editsOnlyItsCheckout) {
 				return fmt.Errorf("%s has no handoff yet. Inspect before using resume --retry-missing", p.Name)
 			}
-		} else if p.Revision != "" && strings.HasPrefix(p.Role, "worker-") {
+		} else if p.Revision != "" && isWorker(p.Role) {
 			var r Report
 			if decode(b, &r) == nil && r.Status == "PASS" && strings.TrimSpace(r.Detail) != "" {
-				var n int
-				if _, e = fmt.Sscanf(p.Role, "worker-%d", &n); e != nil || n < 1 || n > len(j.Tasks) {
+				i, ok := j.workerTask(p.Role)
+				if !ok {
 					return errors.New("invalid worker role")
 				}
-				r := j.target(j.Plan.Tasks[n-1].Repo)
+				r := j.target(j.Plan.Tasks[i].Repo)
 				if !r.owns(p.Dir) {
 					return errors.New("worker handoff repository changed")
 				}
 				if e := j.verifyGroup(ctx, filepath.Dir(p.Dir), r.Name, p.Peers); e != nil {
 					return e
 				}
-				if j.Tasks[n-1] == "" && r.Candidate == "" {
-					sha, err := record(ctx, p.Dir, p.Revision, fmt.Sprintf("%s (task %d)", j.Plan.Title, n))
+				if j.Tasks[i] == "" && r.Candidate == "" {
+					sha, err := record(ctx, p.Dir, p.Revision, fmt.Sprintf("%s (task %d)", j.Plan.Title, i+1))
 					if err != nil {
 						return err
 					}
-					if err = j.pinTask(ctx, n-1, sha); err != nil {
+					if err = j.pinTask(ctx, i, sha); err != nil {
 						return err
 					}
-					j.Tasks[n-1] = sha
+					j.Tasks[i] = sha
 					if err = save(j.path("run.json"), j); err != nil {
 						return err
 					}
@@ -240,7 +239,7 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 		if e = save(p.path, p); e != nil {
 			return e
 		}
-		if strings.HasPrefix(p.Role, "r") {
+		if isCheck(p.Role) {
 			j.releaseCheck(p.Dir)
 		}
 	}

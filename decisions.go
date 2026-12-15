@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -120,7 +121,20 @@ func (j *Job) printDecisions(all bool) error {
 	return nil
 }
 
-func workerName(i int) string { return fmt.Sprintf("worker-%d", i+1) }
+func workerName(i int) string   { return fmt.Sprintf("worker-%d", i+1) }
+func isWorker(role string) bool { return strings.HasPrefix(role, "worker-") }
+
+var checkRole = regexp.MustCompile(`^r[0-9]+-`)
+
+func isCheck(role string) bool { return checkRole.MatchString(role) }
+
+func (j *Job) workerTask(role string) (index int, ok bool) {
+	var n int
+	if _, e := fmt.Sscanf(role, "worker-%d", &n); e != nil || n < 1 || n > len(j.Tasks) {
+		return 0, false
+	}
+	return n - 1, true
+}
 
 func (j *Job) recipients(from, share string) ([]string, error) {
 	names := []string{}
@@ -296,7 +310,7 @@ func (j *Job) agentWithPeers(ctx context.Context, dir, name, provider, effort, p
 	session := panel{Peers: peers}
 	missingReceipt := false
 	role := ""
-	if strings.HasPrefix(name, "worker-") || schema == designSchema {
+	if isWorker(name) || schema == designSchema {
 		role = name
 		schema = strings.Replace(schema, `"enum":["PASS",`, `"enum":["ASK","PASS",`, 1)
 		prompt += decisionInstructions

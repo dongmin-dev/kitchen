@@ -149,78 +149,91 @@ func (j *Job) lock() (*os.File, error) {
 	return f, nil
 }
 func status(id string) error {
-	if id != "" {
-		j, e := load(id)
-		if e != nil {
-			return e
-		}
-		fmt.Printf("%s  %s\n%s\n%s\n", j.ID, j.Phase, j.Repo, j.Goal)
-		if j.Plan.designOnly() {
-			fmt.Println("Figma only")
-		} else {
-			fmt.Printf("branch: %s   fixes: %d/%d\n", j.branch(), j.Round, j.Config.Fixes)
-		}
-		fmt.Println("logs:", j.dir)
-		for _, r := range j.targets() {
-			if r.Name != "" {
-				state := "pending"
-				if r.Candidate != "" {
-					state = r.Candidate
-				}
-				if r.ReadOnly {
-					state += " (read only)"
-				} else if r.Published {
-					state += " (published)"
-				}
-				fmt.Println(r.label() + state)
-			}
-			if r.Saved != "" && j.Phase != "done" && j.Phase != "cleaned" {
-				fmt.Println(r.label()+"recovery:", j.recovery(), r.Saved)
-			}
-			if r.PR != "" {
-				fmt.Println(r.label() + r.PR)
-			}
-		}
-		printPanels(j)
-		for _, p := range panelRecords(j, true) {
-			if p.DeletePending {
-				fmt.Printf("  Codex cleanup pending for %s (retry with kitchen clean %s after the run)\n", p.Name, j.ID)
-			}
-		}
-		if e := j.printDecisions(false); e != nil {
-			return e
-		}
-		if d, err := j.readDesign(); err == nil {
-			fmt.Println("Figma:", d.URL)
-			if j.Plan.designOnly() {
-				fmt.Println("Frames:", strings.Join(d.Frames, ", "))
-				fmt.Println("Designer:", stringify(d.Detail))
-			}
-		}
-		if j.Plan != nil {
-			for i, t := range j.Plan.Tasks {
-				sha := "pending"
-				if i < len(j.Tasks) && len(j.Tasks[i]) >= 8 {
-					sha = j.Tasks[i][:8]
-				}
-				deps := ""
-				if len(t.After) > 0 {
-					deps += fmt.Sprintf("  after %v", t.After)
-				}
-				if t.NeedsDesign {
-					deps += "  + Figma"
-				}
-				fmt.Printf("  %2d  %s  %-7s %s%s\n", i+1, sha, t.Agent, j.target(t.Repo).label()+t.Task, deps)
-			}
-		}
-		for _, r := range j.Reports {
-			fmt.Printf("  %s  %s  %s\n", r.display(), r.Status, r.Detail)
-		}
-		if j.Problem != "" {
-			fmt.Println(j.Problem)
-		}
-		return nil
+	if id == "" {
+		return listRuns()
 	}
+	j, e := load(id)
+	if e != nil {
+		return e
+	}
+	fmt.Printf("%s  %s\n%s\n%s\n", j.ID, j.Phase, j.Repo, j.Goal)
+	if j.Plan.designOnly() {
+		fmt.Println("Figma only")
+	} else {
+		fmt.Printf("branch: %s   fixes: %d/%d\n", j.branch(), j.Round, j.Config.Fixes)
+	}
+	fmt.Println("logs:", j.dir)
+	j.printRepositories()
+	printPanels(j)
+	for _, p := range panelRecords(j, true) {
+		if p.DeletePending {
+			fmt.Printf("  Codex cleanup pending for %s (retry with kitchen clean %s after the run)\n", p.Name, j.ID)
+		}
+	}
+	if e := j.printDecisions(false); e != nil {
+		return e
+	}
+	if d, err := j.readDesign(); err == nil {
+		fmt.Println("Figma:", d.URL)
+		if j.Plan.designOnly() {
+			fmt.Println("Frames:", strings.Join(d.Frames, ", "))
+			fmt.Println("Designer:", stringify(d.Detail))
+		}
+	}
+	j.printTasks()
+	for _, r := range j.Reports {
+		fmt.Printf("  %s  %s  %s\n", r.display(), r.Status, r.Detail)
+	}
+	if j.Problem != "" {
+		fmt.Println(j.Problem)
+	}
+	return nil
+}
+
+func (j *Job) printRepositories() {
+	for _, r := range j.targets() {
+		if r.Name != "" {
+			state := "pending"
+			if r.Candidate != "" {
+				state = r.Candidate
+			}
+			if r.ReadOnly {
+				state += " (read only)"
+			} else if r.Published {
+				state += " (published)"
+			}
+			fmt.Println(r.label() + state)
+		}
+		if r.Saved != "" && j.Phase != "done" && j.Phase != "cleaned" {
+			fmt.Println(r.label()+"recovery:", j.recovery(), r.Saved)
+		}
+		if r.PR != "" {
+			fmt.Println(r.label() + r.PR)
+		}
+	}
+}
+
+func (j *Job) printTasks() {
+	if j.Plan == nil {
+		return
+	}
+	for i, t := range j.Plan.Tasks {
+		sha := "pending"
+		if i < len(j.Tasks) && len(j.Tasks[i]) >= 8 {
+			sha = j.Tasks[i][:8]
+		}
+		deps := ""
+		if len(t.After) > 0 {
+			deps += fmt.Sprintf("  after %v", t.After)
+		}
+		if t.NeedsDesign {
+			deps += "  + Figma"
+		}
+		fmt.Printf("  %2d  %s  %-7s %s%s\n", i+1, sha, t.Agent, j.target(t.Repo).label()+t.Task, deps)
+	}
+}
+
+func listRuns() error {
 	entries, e := os.ReadDir(root())
 	if e != nil && !os.IsNotExist(e) {
 		return e
@@ -382,50 +395,74 @@ func launch(ctx context.Context, j *Job, detach bool) error {
 		return e
 	}
 	if detach {
-		lock, e := j.lock()
-		if e != nil {
-			return e
-		}
-		fresh, e := load(j.ID)
-		if e == nil && fresh.Phase != "done" && fresh.Phase != "cleaned" && fresh.Phase != "queued" {
-			e = fresh.mark("queued")
-		}
-		lock.Close()
-		if e != nil {
-			return e
-		}
-		if fresh.Phase == "done" || fresh.Phase == "cleaned" {
-			return status(j.ID)
-		}
-		exe, e := os.Executable()
-		if e != nil {
-			return e
-		}
-		f, e := os.OpenFile(j.path("chef.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-		if e != nil {
-			return e
-		}
-		defer f.Close()
-		args := []string{"resume"}
-		if j.RetryMissing {
-			args = append(args, "--retry-missing")
-		}
-		cmd := exec.Command(exe, append(args, j.ID)...)
-		cmd.Stdout = f
-		cmd.Stderr = f
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		if e = cmd.Start(); e != nil {
-			return e
-		}
-		fmt.Printf("pid %d · kitchen status %s · %s\n", cmd.Process.Pid, j.ID, f.Name())
-		if e = cmd.Process.Release(); e != nil {
-			return e
-		}
-		if e = armWatcher(fresh); e != nil {
-			fmt.Fprintln(os.Stderr, "notification unavailable, use kitchen wait", j.ID, e)
-		}
-		return nil
+		return launchController(j)
 	}
+	return runController(ctx, j)
+}
+
+func launchController(j *Job) error {
+	lock, e := j.lock()
+	if e != nil {
+		return e
+	}
+	fresh, e := load(j.ID)
+	if e == nil && fresh.Phase != "done" && fresh.Phase != "cleaned" && fresh.Phase != "queued" {
+		e = fresh.mark("queued")
+	}
+	lock.Close()
+	if e != nil {
+		return e
+	}
+	if fresh.Phase == "done" || fresh.Phase == "cleaned" {
+		return status(j.ID)
+	}
+	exe, e := os.Executable()
+	if e != nil {
+		return e
+	}
+	f, e := os.OpenFile(j.path("chef.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	args := []string{"resume"}
+	if j.RetryMissing {
+		args = append(args, "--retry-missing")
+	}
+	cmd := exec.Command(exe, append(args, j.ID)...)
+	cmd.Stdout = f
+	cmd.Stderr = f
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if e = cmd.Start(); e != nil {
+		return e
+	}
+	fmt.Printf("pid %d · kitchen status %s · %s\n", cmd.Process.Pid, j.ID, f.Name())
+	if e = cmd.Process.Release(); e != nil {
+		return e
+	}
+	if e = armWatcher(fresh); e != nil {
+		fmt.Fprintln(os.Stderr, "notification unavailable, use kitchen wait", j.ID, e)
+	}
+	return nil
+}
+
+func cancelOnStopFile(ctx context.Context, j *Job, cancel context.CancelFunc) {
+	timer := time.NewTicker(400 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			if os.Remove(j.path("stop")) == nil {
+				cancel()
+				return
+			}
+		}
+	}
+}
+
+func runController(ctx context.Context, j *Job) error {
 	f, e := j.lock()
 	if e != nil {
 		return e
@@ -442,21 +479,7 @@ func launch(ctx context.Context, j *Job, detach bool) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go func() {
-		timer := time.NewTicker(400 * time.Millisecond)
-		defer timer.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-timer.C:
-				if os.Remove(j.path("stop")) == nil {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
+	go cancelOnStopFile(ctx, j, cancel)
 	j.Problem = ""
 	if e = j.run(ctx); e != nil {
 		j.Problem = e.Error()
@@ -475,188 +498,195 @@ func launch(ctx context.Context, j *Job, detach bool) error {
 	}
 	return status(j.ID)
 }
+
+var errUsage = errors.New(usage)
+
+func reposCLI(ctx context.Context) error {
+	p, e := discover(ctx, ".")
+	if e != nil {
+		return e
+	}
+	fmt.Println(p.Root)
+	for _, name := range p.names() {
+		fmt.Println("  " + name)
+	}
+	return nil
+}
+
+func boardCLI(ctx context.Context, id string) error {
+	for {
+		fmt.Print("\033[H\033[2JKitchen  ·  Ctrl-C to close\n\n")
+		if e := status(id); e != nil {
+			return e
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func answerCLI(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("answer", flag.ContinueOnError)
+	share := fs.String("share", "", "additional recipients, comma separated, or all")
+	if e := fs.Parse(args); e != nil {
+		return e
+	}
+	if fs.NArg() != 2 {
+		return errUsage
+	}
+	if e := checkHerdr(ctx); e != nil {
+		return e
+	}
+	return answerQuestion(ctx, fs.Arg(0), fs.Arg(1), *share, os.Stdin)
+}
+
+func dispatchCLI(ctx context.Context) error {
+	unlock, e := reserveChef(ctx, "")
+	if e != nil {
+		return e
+	}
+	defer unlock()
+	j, e := dispatch(ctx, os.Stdin)
+	if e != nil {
+		return e
+	}
+	return launch(ctx, j, true)
+}
+
+func stopCLI(id string) error {
+	j, e := load(id)
+	if e != nil {
+		return e
+	}
+	if f, err := j.lock(); err == nil {
+		f.Close()
+		return errors.New("run is not active")
+	} else if !errors.Is(err, syscall.EWOULDBLOCK) {
+		return err
+	}
+	return os.WriteFile(j.path("stop"), nil, 0600)
+}
+
+func cleanCLI(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("clean", flag.ContinueOnError)
+	discard := fs.Bool("discard", false, "discard interrupted work and uncommitted files")
+	purge := fs.Bool("purge", false, "also erase the run record, logs and screenshots")
+	if e := fs.Parse(args); e != nil {
+		return e
+	}
+	if fs.NArg() != 1 {
+		return errUsage
+	}
+	j, e := load(fs.Arg(0))
+	if e != nil {
+		return e
+	}
+	return j.cleanup(ctx, *discard, *purge)
+}
+
+func resumeCLI(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
+	detach := fs.Bool("detach", false, "run in background")
+	extra := fs.Int("extra-fixes", 0, "add 1–3 correction rounds after inspecting a blocked result")
+	retry := fs.Bool("retry-missing", false, "retry a confirmed abandoned idle assignment")
+	if e := fs.Parse(args); e != nil {
+		return e
+	}
+	if fs.NArg() != 1 {
+		return errUsage
+	}
+	j, e := load(fs.Arg(0))
+	if e != nil {
+		return e
+	}
+	if *detach {
+		unlock, err := reserveChef(ctx, j.ID)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	if *extra != 0 {
+		if e = j.extend(*extra); e != nil {
+			return e
+		}
+	}
+	j.RetryMissing = *retry
+	return launch(ctx, j, *detach)
+}
+
+func chefCLI(ctx context.Context, args []string) error {
+	c, goal, e := options(ctx, args)
+	if errors.Is(e, flag.ErrHelp) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	return openChef(ctx, c, goal)
+}
+
 func cli(ctx context.Context, a []string) error {
 	if len(a) == 0 {
 		a = []string{"chef"}
 	} else if strings.HasPrefix(a[0], "-") && a[0] != "-h" && a[0] != "--help" && a[0] != "--version" {
 		a = append([]string{"chef"}, a...)
 	}
-	switch a[0] {
-	case "version", "--version":
+	name, args := a[0], a[1:]
+	switch {
+	case name == "version" || name == "--version":
 		fmt.Println(version)
 		return nil
-	case "-h", "--help", "help":
+	case name == "-h" || name == "--help" || name == "help":
 		fmt.Print(usage)
 		return nil
-	case "repos":
-		if len(a) != 1 {
-			break
-		}
-		p, e := discover(ctx, ".")
-		if e != nil {
-			return e
-		}
-		fmt.Println(p.Root)
-		for _, name := range p.names() {
-			fmt.Println("  " + name)
-		}
-		return nil
-	case "cache":
-		return cacheCLI(ctx, a[1:])
-	case "build":
-		return buildCLI(ctx, a[1:])
-	case "doctor":
-		return doctor(ctx, a[1:]...)
-	case "board":
-		var id string
-		if len(a) > 2 {
-			break
-		}
-		if len(a) == 2 {
-			id = a[1]
-		}
-		for {
-			fmt.Print("\033[H\033[2JKitchen  ·  Ctrl-C to close\n\n")
-			if e := status(id); e != nil {
-				return e
-			}
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(2 * time.Second):
-			}
-		}
-	case "focus":
-		if len(a) == 3 {
-			return focus(ctx, a[1], a[2])
-		}
-		break
-	case "status":
-		if len(a) == 1 {
-			return status("")
-		}
-		if len(a) == 2 {
-			return status(a[1])
-		}
-	case "chef", "run":
-		c, goal, e := options(ctx, a[1:])
-		if errors.Is(e, flag.ErrHelp) {
-			return nil
-		}
-		if e != nil {
-			return e
-		}
-		return openChef(ctx, c, goal)
-	case "questions":
-		if len(a) != 2 {
-			break
-		}
-		j, e := load(a[1])
+	case name == "chef" || name == "run":
+		return chefCLI(ctx, args)
+	case name == "cache":
+		return cacheCLI(ctx, args)
+	case name == "build":
+		return buildCLI(ctx, args)
+	case name == "doctor":
+		return doctor(ctx, args...)
+	case name == "answer":
+		return answerCLI(ctx, args)
+	case name == "clean":
+		return cleanCLI(ctx, args)
+	case name == "resume":
+		return resumeCLI(ctx, args)
+	case name == "repos" && len(args) == 0:
+		return reposCLI(ctx)
+	case name == "dispatch" && len(args) == 0:
+		return dispatchCLI(ctx)
+	case name == "board" && len(args) == 0:
+		return boardCLI(ctx, "")
+	case name == "board" && len(args) == 1:
+		return boardCLI(ctx, args[0])
+	case name == "status" && len(args) == 0:
+		return status("")
+	case name == "status" && len(args) == 1:
+		return status(args[0])
+	case name == "focus" && len(args) == 2:
+		return focus(ctx, args[0], args[1])
+	case name == "questions" && len(args) == 1:
+		j, e := load(args[0])
 		if e != nil {
 			return e
 		}
 		return j.printDecisions(true)
-	case "answer":
-		fs := flag.NewFlagSet("answer", flag.ContinueOnError)
-		share := fs.String("share", "", "additional recipients, comma separated, or all")
-		if e := fs.Parse(a[1:]); e != nil {
-			return e
-		}
-		if fs.NArg() != 2 {
-			break
-		}
+	case name == "clarify" && len(args) == 1:
 		if e := checkHerdr(ctx); e != nil {
 			return e
 		}
-		return answerQuestion(ctx, fs.Arg(0), fs.Arg(1), *share, os.Stdin)
-	case "clarify":
-		if len(a) != 2 {
-			break
-		}
-		if e := checkHerdr(ctx); e != nil {
-			return e
-		}
-		return clarify(a[1], os.Stdin)
-	case "dispatch":
-		if len(a) != 1 {
-			break
-		}
-		unlock, e := reserveChef(ctx, "")
-		if e != nil {
-			return e
-		}
-		defer unlock()
-		j, e := dispatch(ctx, os.Stdin)
-		if e != nil {
-			return e
-		}
-		return launch(ctx, j, true)
-	case "wait":
-		if len(a) != 2 {
-			break
-		}
-		return waitForResult(ctx, a[1], 45*time.Second)
-	case "stop":
-		if len(a) != 2 {
-			break
-		}
-		j, e := load(a[1])
-		if e != nil {
-			return e
-		}
-		if f, err := j.lock(); err == nil {
-			f.Close()
-			return errors.New("run is not active")
-		} else if !errors.Is(err, syscall.EWOULDBLOCK) {
-			return err
-		}
-		return os.WriteFile(j.path("stop"), nil, 0600)
-	case "clean":
-		fs := flag.NewFlagSet("clean", flag.ContinueOnError)
-		discard := fs.Bool("discard", false, "discard interrupted work and uncommitted files")
-		purge := fs.Bool("purge", false, "also erase the run record, logs and screenshots")
-		if e := fs.Parse(a[1:]); e != nil {
-			return e
-		}
-		if fs.NArg() != 1 {
-			break
-		}
-		j, e := load(fs.Arg(0))
-		if e != nil {
-			return e
-		}
-		return j.cleanup(ctx, *discard, *purge)
-	case "resume":
-		fs := flag.NewFlagSet("resume", flag.ContinueOnError)
-		detach := fs.Bool("detach", false, "run in background")
-		extra := fs.Int("extra-fixes", 0, "add 1–3 correction rounds after inspecting a blocked result")
-		retry := fs.Bool("retry-missing", false, "retry a confirmed abandoned idle assignment")
-		if e := fs.Parse(a[1:]); e != nil {
-			return e
-		}
-		if fs.NArg() != 1 {
-			break
-		}
-		j, e := load(fs.Arg(0))
-		if e != nil {
-			return e
-		}
-		if *detach {
-			unlock, err := reserveChef(ctx, j.ID)
-			if err != nil {
-				return err
-			}
-			defer unlock()
-		}
-		if *extra != 0 {
-			if e = j.extend(*extra); e != nil {
-				return e
-			}
-		}
-		j.RetryMissing = *retry
-		return launch(ctx, j, *detach)
+		return clarify(args[0], os.Stdin)
+	case name == "wait" && len(args) == 1:
+		return waitForResult(ctx, args[0], 45*time.Second)
+	case name == "stop" && len(args) == 1:
+		return stopCLI(args[0])
 	}
-	return errors.New(usage)
+	return errUsage
 }
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)

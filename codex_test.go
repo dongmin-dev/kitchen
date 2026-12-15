@@ -24,7 +24,7 @@ func TestCodexRetention(t *testing.T) {
 	t.Setenv("MODE", "")
 	must(t, runController(t.Context(), run))
 	var count int
-	for _, panel := range panelRecords(run, true) {
+	for _, panel := range closedPanels(run) {
 		if panel.Provider != "codex" {
 			if panel.CodexThreadID != "" || strings.Contains(read(t, file), panel.AgentName) {
 				t.Fatal("non-Codex panel deleted")
@@ -84,7 +84,7 @@ func TestCodexCleanup(t *testing.T) {
 				}
 				return
 			}
-			closed := panelRecords(run, true)
+			closed := closedPanels(run)
 			if len(closed) != 1 || closed[0].DeletePending != scenario.pending {
 				t.Fatal(closed)
 			}
@@ -99,7 +99,7 @@ func TestCodexCleanup(t *testing.T) {
 				must(t, run.cleanup(t.Context(), true, false))
 				_, err = os.Stat(receipt)
 				must(t, err)
-				if panelRecords(run, true)[0].DeletePending {
+				if closedPanels(run)[0].DeletePending {
 					t.Fatal("retry lost")
 				}
 			}

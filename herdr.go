@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -60,7 +61,7 @@ const (
 
 func (status AgentStatus) awaitsInput() bool { return status == agentIdle || status == agentDone }
 
-type PaneID struct {
+type PaneRef struct {
 	ID string `json:"pane_id"`
 }
 type HerdrAgent struct {
@@ -81,8 +82,8 @@ type HerdrResponse struct {
 		Workspace struct {
 			ID string `json:"workspace_id"`
 		} `json:"workspace"`
-		Root  PaneID     `json:"root_pane"`
-		Pane  PaneID     `json:"pane"`
+		Root  PaneRef    `json:"root_pane"`
+		Pane  PaneRef    `json:"pane"`
 		Agent HerdrAgent `json:"agent"`
 		Read  struct {
 			Pane string `json:"pane_id"`
@@ -209,19 +210,22 @@ func (panel *Panel) interrupt() {
 	}
 }
 func openPanels(run *Run) []Panel {
-	return panelRecords(run, false)
+	return slices.DeleteFunc(storedPanels(run), func(panel Panel) bool { return panel.State == panelClosed })
 }
-func panelRecords(run *Run, closed bool) []Panel {
+func closedPanels(run *Run) []Panel {
+	return slices.DeleteFunc(storedPanels(run), func(panel Panel) bool { return panel.State != panelClosed })
+}
+func storedPanels(run *Run) []Panel {
 	paths, _ := filepath.Glob(run.path("panel-*.json"))
-	var result []Panel
+	var stored []Panel
 	for _, path := range paths {
 		var panel Panel
-		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &panel) == nil && (panel.State == panelClosed) == closed {
+		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &panel) == nil {
 			panel.path = path
-			result = append(result, panel)
+			stored = append(stored, panel)
 		}
 	}
-	return result
+	return stored
 }
 func printPanels(run *Run) {
 	for _, panel := range openPanels(run) {

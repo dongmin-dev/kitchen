@@ -107,8 +107,8 @@ type Run struct {
 func (run *Run) resultBranch() string    { return "kitchen/" + run.ID }
 func (run *Run) path(name string) string { return filepath.Join(run.dir, name) }
 func envOr(key, fallback string) string {
-	if s := os.Getenv(key); s != "" {
-		return s
+	if value := os.Getenv(key); value != "" {
+		return value
 	}
 	return fallback
 }
@@ -200,7 +200,7 @@ func printStatus(id string) error {
 	fmt.Println("logs:", run.dir)
 	run.printRepositories()
 	printPanels(run)
-	for _, panel := range panelRecords(run, true) {
+	for _, panel := range closedPanels(run) {
 		if panel.DeletePending {
 			fmt.Printf("  Codex cleanup pending for %s (retry with kitchen clean %s after the run)\n", panel.AgentName, run.ID)
 		}

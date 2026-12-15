@@ -44,6 +44,47 @@ func armWatcher(run *Run) error {
 	return nil
 }
 
+const controllerStartGrace = 30 * time.Second
+
+func notifyFileReplaced(path string, opened os.FileInfo) (bool, error) {
+	current, err := os.Stat(path)
+	if os.IsNotExist(err) || err == nil && !os.SameFile(current, opened) {
+		return true, nil
+	}
+	return false, err
+}
+
+func (run *Run) controllerExited(watched time.Duration) bool {
+	if run.Phase.controllerStopped() {
+		return true
+	}
+	if watched <= controllerStartGrace {
+		return false
+	}
+	lock, err := run.lock()
+	if err != nil {
+		return false
+	}
+	lock.Close()
+	return true
+}
+
+func announceControllerExit(ctx context.Context, stdout io.Writer, path string, opened os.FileInfo, id string) (bool, error) {
+	channel, err := acquireLock(ctx, filepath.Base(path))
+	if err != nil {
+		return false, err
+	}
+	defer channel.Close()
+	if replaced, err := notifyFileReplaced(path, opened); replaced || err != nil {
+		return false, err
+	}
+	if err := os.Remove(path); err != nil {
+		return false, err
+	}
+	fmt.Fprintf(stdout, "Kitchen controller stopped for %s. Read \"$KITCHEN_CLI\" status %s now. Report the verified outcome or continue this same run if recoverable. Do not dispatch a duplicate.\n", id, id)
+	return true, nil
+}
+
 func watchChef(ctx context.Context, stdout io.Writer, poll time.Duration) (bool, error) {
 	path := notifyPath()
 	if path == "" {
@@ -66,57 +107,28 @@ func watchChef(ctx context.Context, stdout io.Writer, poll time.Duration) (bool,
 	if err = json.NewDecoder(file).Decode(&id); err != nil {
 		return false, err
 	}
-	info, err := file.Stat()
+	opened, err := file.Stat()
 	if err != nil {
 		return false, err
 	}
-	start := time.Now()
+	watchStart := time.Now()
 	for {
-		current, err := os.Stat(path)
-		if os.IsNotExist(err) || err == nil && !os.SameFile(current, info) {
-			return false, nil
-		}
-		if err != nil {
+		if replaced, err := notifyFileReplaced(path, opened); replaced || err != nil {
 			return false, err
 		}
 		run, err := loadRun(id)
 		if err != nil {
 			return false, err
 		}
-		terminal := run.Phase.controllerStopped()
-		if !terminal && time.Since(start) > 30*time.Second {
-			if lock, err := run.lock(); err == nil {
-				lock.Close()
-				terminal = true
-			}
+		if run.controllerExited(time.Since(watchStart)) {
+			return announceControllerExit(ctx, stdout, path, opened, id)
 		}
-		if !terminal {
-			ids, err := run.claimUnnotifiedQuestions(ctx)
-			if err != nil {
-				return false, err
-			}
-			if len(ids) > 0 {
-				fmt.Fprintf(stdout, "Kitchen run %s is still active. Workers need your decision (%v). Read \"$KITCHEN_CLI\" questions %s and answer each pending ASK now using the answer command. Do not stop, resume or dispatch.\n", id, ids, id)
-				return true, nil
-			}
+		questions, err := run.claimUnnotifiedQuestions(ctx)
+		if err != nil {
+			return false, err
 		}
-		if terminal {
-			channel, err := acquireLock(ctx, filepath.Base(path))
-			if err != nil {
-				return false, err
-			}
-			defer channel.Close()
-			current, err := os.Stat(path)
-			if os.IsNotExist(err) || err == nil && !os.SameFile(current, info) {
-				return false, nil
-			}
-			if err != nil {
-				return false, err
-			}
-			if err := os.Remove(path); err != nil {
-				return false, err
-			}
-			fmt.Fprintf(stdout, "Kitchen controller stopped for %s. Read \"$KITCHEN_CLI\" status %s now. Report the verified outcome or continue this same run if recoverable. Do not dispatch a duplicate.\n", id, id)
+		if len(questions) > 0 {
+			fmt.Fprintf(stdout, "Kitchen run %s is still active. Workers need your decision (%v). Read \"$KITCHEN_CLI\" questions %s and answer each pending ASK now using the answer command. Do not stop, resume or dispatch.\n", id, questions, id)
 			return true, nil
 		}
 		if err = sleep(ctx, poll); err != nil {

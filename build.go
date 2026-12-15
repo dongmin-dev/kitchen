@@ -214,87 +214,128 @@ mv "$1" Kitchen.app`
 
 const toolchainProbe = "set -e; xcodebuild -version; uname -m; node --version; npm --version; pod --version"
 
+type ExpoBuild struct {
+	Target
+	checkout string
+	output   *os.File
+}
+
 func (target Target) expoSimulatorApp(ctx context.Context, dir string) (string, error) {
-	log, err := os.CreateTemp(target.dir, "expo-*.log")
+	output, err := os.CreateTemp(target.dir, "expo-*.log")
 	if err != nil {
 		return "", err
 	}
-	defer log.Close()
-	fail := func(err error) (string, error) {
-		return "", fmt.Errorf("Expo simulator build: %w (see %s)", err, log.Name())
-	}
-	run := func(args ...string) error {
-		cmd := newProcess(ctx, dir, args...)
-		cmd.Stdout = log
-		cmd.Stderr = log
-		cmd.Env = append(cmd.Env, "CI=1")
-		return cmd.Run()
-	}
-	if _, err = os.Stat(filepath.Join(dir, "package-lock.json")); err != nil {
-		return fail(errors.New("Expo automatic builds require package-lock.json"))
-	}
-	if err = run("npm", "ci", "--no-audit", "--no-fund", "--prefer-offline"); err != nil {
-		return fail(err)
-	}
-	fingerprint, err := runCommand(ctx, dir, "npx", "--yes", "@expo/fingerprint@0.22.0", "fingerprint:generate", "--platform", "ios")
+	defer output.Close()
+	app, err := ExpoBuild{target, dir, output}.simulatorApp(ctx)
 	if err != nil {
-		return fail(err)
+		return "", fmt.Errorf("Expo simulator build: %w (see %s)", err, output.Name())
 	}
-	var parsed struct {
+	return app, nil
+}
+
+func (build ExpoBuild) simulatorApp(ctx context.Context) (string, error) {
+	if _, err := os.Stat(filepath.Join(build.checkout, "package-lock.json")); err != nil {
+		return "", errors.New("Expo automatic builds require package-lock.json")
+	}
+	if err := build.logged(ctx, "npm", "ci", "--no-audit", "--no-fund", "--prefer-offline"); err != nil {
+		return "", err
+	}
+	fingerprint, err := build.nativeFingerprint(ctx)
+	if err != nil {
+		return "", err
+	}
+	toolchain, err := build.toolchain(ctx)
+	if err != nil {
+		return "", err
+	}
+	nativeApp, err := build.nativeApp(ctx, fingerprint, toolchain)
+	if err != nil {
+		return "", err
+	}
+	return build.repackWithCurrentBundle(ctx, nativeApp)
+}
+
+func (build ExpoBuild) logged(ctx context.Context, args ...string) error {
+	cmd := newProcess(ctx, build.checkout, args...)
+	cmd.Stdout = build.output
+	cmd.Stderr = build.output
+	cmd.Env = append(cmd.Env, "CI=1")
+	return cmd.Run()
+}
+
+func (build ExpoBuild) nativeFingerprint(ctx context.Context) (string, error) {
+	output, err := runCommand(ctx, build.checkout, "npx", "--yes", "@expo/fingerprint@0.22.0", "fingerprint:generate", "--platform", "ios")
+	if err != nil {
+		return "", err
+	}
+	var fingerprint struct {
 		Hash    string
 		Sources []json.RawMessage
 	}
-	if json.Unmarshal([]byte(fingerprint), &parsed) != nil || parsed.Hash == "" || len(parsed.Sources) == 0 {
-		return fail(errors.New("empty or invalid Expo fingerprint, refusing to reuse native binaries"))
+	if json.Unmarshal([]byte(output), &fingerprint) != nil || fingerprint.Hash == "" || len(fingerprint.Sources) == 0 {
+		return "", errors.New("empty or invalid Expo fingerprint, refusing to reuse native binaries")
 	}
-	var info strings.Builder
-	probe := newProcess(ctx, dir, buildShell(target.Config.BuildHost, toolchainProbe)...)
-	probe.Stdout = &info
-	probe.Stderr = log
-	if err = probe.Run(); err != nil {
-		return fail(err)
+	return fingerprint.Hash, nil
+}
+
+func (build ExpoBuild) toolchain(ctx context.Context) (string, error) {
+	var versions strings.Builder
+	probe := newProcess(ctx, build.checkout, buildShell(build.Config.BuildHost, toolchainProbe)...)
+	probe.Stdout = &versions
+	probe.Stderr = build.output
+	err := probe.Run()
+	return versions.String(), err
+}
+
+func cacheKey(parts ...string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(toJSON(parts))))
+}
+
+func (build ExpoBuild) nativeApp(ctx context.Context, fingerprint, toolchain string) (string, error) {
+	key := cacheKey(build.Dir, build.Config.BuildHost, fingerprint, toolchain, expoBuildScript)
+	cache := filepath.Join(stateDir(), "cache", "expo")
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		return "", err
 	}
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte(toJSON([]string{target.Dir, target.Config.BuildHost, parsed.Hash, info.String(), expoBuildScript}))))
-	apps := filepath.Join(stateDir(), "cache", "expo")
-	if err = os.MkdirAll(apps, 0700); err != nil {
-		return fail(err)
-	}
-	base := filepath.Join(apps, key)
-	cachedApp := filepath.Join(base, "Kitchen.app")
-	if _, err = os.Stat(filepath.Join(cachedApp, "Info.plist")); os.IsNotExist(err) {
-		fmt.Println("  Expo · native build", key[:12])
-		staging, err := os.MkdirTemp(apps, "native-")
-		if err != nil {
-			return fail(err)
-		}
-		defer os.RemoveAll(staging)
-		derivedKey := fmt.Sprintf("%x", sha256.Sum256([]byte(toJSON([]string{target.Dir, target.Config.BuildHost, info.String()}))))
-		if err = buildArtifact(ctx, dir, target.Config.BuildHost, []string{"sh", "-c", expoBuildScript, "native", derivedKey}, "Kitchen.app", staging, log); err != nil {
-			return fail(err)
-		}
-		if _, err = os.Stat(filepath.Join(staging, "Kitchen.app", "Info.plist")); err != nil {
-			return fail(err)
-		}
-		if err = os.Rename(staging, base); err != nil {
-			return fail(err)
-		}
-	} else if err != nil {
-		return fail(err)
-	} else {
+	cached := filepath.Join(cache, key)
+	cachedApp := filepath.Join(cached, "Kitchen.app")
+	_, err := os.Stat(filepath.Join(cachedApp, "Info.plist"))
+	if err == nil {
 		fmt.Println("  Expo · native cache hit", key[:12])
+		return cachedApp, nil
 	}
-	dest, err := os.MkdirTemp(target.dir, "repacked-")
+	if !os.IsNotExist(err) {
+		return "", err
+	}
+	fmt.Println("  Expo · native build", key[:12])
+	staging, err := os.MkdirTemp(cache, "native-")
 	if err != nil {
-		return fail(err)
+		return "", err
 	}
-	app := filepath.Join(dest, "Kitchen.app")
-	if err = run("npx", "--yes", "@expo/repack-app@0.10.4", "--platform", "ios", "--source-app", cachedApp, "--js-bundle-only", "--embed-bundle-assets", "-o", app, "-w", filepath.Join(dest, "stage"), "."); err != nil {
-		os.RemoveAll(dest)
-		return fail(err)
+	defer os.RemoveAll(staging)
+	derivedData := cacheKey(build.Dir, build.Config.BuildHost, toolchain)
+	if err = buildArtifact(ctx, build.checkout, build.Config.BuildHost, []string{"sh", "-c", expoBuildScript, "native", derivedData}, "Kitchen.app", staging, build.output); err != nil {
+		return "", err
 	}
-	if _, err = os.Stat(filepath.Join(app, "Info.plist")); err != nil {
-		os.RemoveAll(dest)
-		return fail(err)
+	if _, err = os.Stat(filepath.Join(staging, "Kitchen.app", "Info.plist")); err != nil {
+		return "", err
+	}
+	return cachedApp, os.Rename(staging, cached)
+}
+
+func (build ExpoBuild) repackWithCurrentBundle(ctx context.Context, nativeApp string) (string, error) {
+	repacked, err := os.MkdirTemp(build.dir, "repacked-")
+	if err != nil {
+		return "", err
+	}
+	app := filepath.Join(repacked, "Kitchen.app")
+	err = build.logged(ctx, "npx", "--yes", "@expo/repack-app@0.10.4", "--platform", "ios", "--source-app", nativeApp, "--js-bundle-only", "--embed-bundle-assets", "-o", app, "-w", filepath.Join(repacked, "stage"), ".")
+	if err == nil {
+		_, err = os.Stat(filepath.Join(app, "Info.plist"))
+	}
+	if err != nil {
+		os.RemoveAll(repacked)
+		return "", err
 	}
 	return app, nil
 }

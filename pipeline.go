@@ -95,12 +95,12 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(target.Config.TimeoutMinutes)*time.Minute)
 	defer cancel()
 	if check.name == uiCheck("macos") || check.name == uiCheck("ios") {
-		file, err := acquireLock(ctx, check.name)
+		deviceLock, err := acquireLock(ctx, check.name)
 		if err != nil {
 			report.Detail = err.Error()
 			return
 		}
-		defer file.Close()
+		defer deviceLock.Close()
 	}
 	dir, err := target.newTree(ctx, check.name, target.Candidate)
 	if err != nil {
@@ -120,7 +120,7 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 		}
 	}()
 	if check.name == uiCheck("ios") {
-		role, cleanup, err := target.prepareSimulator(ctx, dir)
+		simulatorInstructions, cleanup, err := target.prepareSimulator(ctx, dir)
 		if cleanup != nil {
 			defer func() {
 				if err := cleanup(); err != nil {
@@ -134,7 +134,7 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 			report.Detail = err.Error()
 			return
 		}
-		check.instructions = role + " " + check.instructions
+		check.instructions = simulatorInstructions + " " + check.instructions
 	}
 	if check.name == testsCheck && target.Config.TestCommand != "" {
 		log, err := target.runTestCommand(ctx, dir)

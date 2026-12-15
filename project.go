@@ -41,8 +41,8 @@ type Target struct {
 	*Repository
 }
 
-func validMemberName(s string) bool {
-	return filepath.IsLocal(s) && filepath.Base(s) == s && !strings.HasPrefix(s, ".") && strings.TrimSpace(s) == s && utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) < 0
+func validMemberName(name string) bool {
+	return filepath.IsLocal(name) && filepath.Base(name) == name && !strings.HasPrefix(name, ".") && strings.TrimSpace(name) == name && utf8.ValidString(name) && strings.IndexFunc(name, unicode.IsControl) < 0
 }
 
 func repositoryIdentity(ctx context.Context, dir string) (string, error) {

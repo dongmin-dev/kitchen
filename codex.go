@@ -173,7 +173,7 @@ func (run *Run) deleteThread(ctx context.Context, panel Panel) error {
 
 func (run *Run) retryDeletes(ctx context.Context) error {
 	var errs []error
-	for _, panel := range panelRecords(run, true) {
+	for _, panel := range closedPanels(run) {
 		if err := run.deleteThread(ctx, panel); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", panel.AgentName, err))
 		}

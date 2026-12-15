@@ -48,20 +48,20 @@ func (target Target) removeTree(ctx context.Context, dir string, discard bool) e
 	return target.gitWorktree(ctx, append(args, dir)...)
 }
 
-func (run *Run) removeTreeGroup(ctx context.Context, dir string, discard bool) error {
-	if dir == "" || filepath.Dir(dir) != run.path("trees") {
+func (run *Run) removeTreeGroup(ctx context.Context, group string, discard bool) error {
+	if group == "" || filepath.Dir(group) != run.path("trees") {
 		return errors.New("invalid checkout group")
 	}
 	if run.Plan.designOnly() {
-		if dir != run.designDir() {
+		if group != run.designDir() {
 			return errors.New("unexpected Figma workspace")
 		}
-		return os.RemoveAll(dir)
+		return os.RemoveAll(group)
 	}
 	if len(run.Repositories) == 0 {
-		return run.target("").removeTree(ctx, dir, discard)
+		return run.target("").removeTree(ctx, group, discard)
 	}
-	items, err := os.ReadDir(dir)
+	items, err := os.ReadDir(group)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -72,17 +72,17 @@ func (run *Run) removeTreeGroup(ctx context.Context, dir string, discard bool) e
 	for _, item := range items {
 		target := run.target(item.Name())
 		if target.Repository == nil || !item.IsDir() {
-			errs = append(errs, fmt.Errorf("unexpected file in checkout group %q: %q", dir, item.Name()))
+			errs = append(errs, fmt.Errorf("unexpected file in checkout group %q: %q", group, item.Name()))
 			continue
 		}
-		if err := target.removeTree(ctx, filepath.Join(dir, target.Name), discard); err != nil {
+		if err := target.removeTree(ctx, filepath.Join(group, target.Name), discard); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
-	return os.Remove(dir)
+	return os.Remove(group)
 }
 
 func (run *Run) candidateHeads() map[string]string {
@@ -176,26 +176,40 @@ func (target Target) implementBesideSiblings(ctx context.Context, dir, role stri
 	return ids, target.verifySiblings(ctx, group, target.Name, heads)
 }
 
-func (run *Run) taskInputs(task int) map[string][]string {
-	ancestors := make([]uint32, len(run.TaskCommits))
+const maxTasks = 32
+const everyTask = -1
+
+type TaskSet uint32
+
+func (set TaskSet) has(task int) bool             { return set&(1<<task) != 0 }
+func (set TaskSet) with(task int) TaskSet         { return set | 1<<task }
+func (set TaskSet) without(other TaskSet) TaskSet { return set &^ other }
+
+func (run *Run) transitiveDependencies() []TaskSet {
+	dependencies := make([]TaskSet, len(run.Plan.Tasks))
 	for index, task := range run.Plan.Tasks {
 		for _, earlier := range task.After {
-			ancestors[index] |= ancestors[earlier-1] | (1 << (earlier - 1))
+			dependencies[index] |= dependencies[earlier-1].with(earlier - 1)
 		}
 	}
-	required := ^uint32(0)
-	if task >= 0 {
-		required = ancestors[task]
+	return dependencies
+}
+
+func (run *Run) taskInputs(consumer int) map[string][]string {
+	dependencies := run.transitiveDependencies()
+	required := ^TaskSet(0)
+	if consumer != everyTask {
+		required = dependencies[consumer]
 	}
-	included := map[string]uint32{}
+	containedInLaterCommit := map[string]TaskSet{}
 	for index, task := range run.Plan.Tasks {
-		if required&(1<<index) != 0 {
-			included[task.Repo] |= ancestors[index]
+		if required.has(index) {
+			containedInLaterCommit[task.Repo] |= dependencies[index]
 		}
 	}
 	inputs := map[string][]string{}
 	for index, task := range run.Plan.Tasks {
-		if (required&^included[task.Repo])&(1<<index) != 0 {
+		if required.without(containedInLaterCommit[task.Repo]).has(index) {
 			inputs[task.Repo] = append(inputs[task.Repo], run.TaskCommits[index])
 		}
 	}
@@ -223,7 +237,7 @@ func (target Target) siblingHeads(ctx context.Context, inputs map[string][]strin
 }
 
 func (run *Run) integrate(ctx context.Context) error {
-	inputs := run.taskInputs(-1)
+	inputs := run.taskInputs(everyTask)
 	for _, target := range run.targets() {
 		if target.Candidate != "" {
 			continue

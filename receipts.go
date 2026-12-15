@@ -97,8 +97,8 @@ func (target Target) recheckWorker(ctx context.Context, role string, task Task) 
 			return err
 		}
 	}
-	assignment := "Recheck completed work on this integrated revision against the shared Chef decisions. Original scope: " + task.Task + ". Change only what those decisions require. A no-change PASS is valid with specific evidence of compliance."
-	ids, err := target.implementBesideSiblings(ctx, dir, role, task.Agent, assignment, target.candidateHeads())
+	instructions := "Recheck completed work on this integrated revision against the shared Chef decisions. Original scope: " + task.Task + ". Change only what those decisions require. A no-change PASS is valid with specific evidence of compliance."
+	ids, err := target.implementBesideSiblings(ctx, dir, role, task.Agent, instructions, target.candidateHeads())
 	if err != nil {
 		return err
 	}

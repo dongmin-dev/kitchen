@@ -175,6 +175,48 @@ func commitWork(ctx context.Context, dir, base, message string) (string, error) 
 	}
 	return head, requirePristine(ctx, dir, head)
 }
+
+const conflictRole = "conflict"
+
+func (target Target) firstWorkerProvider() Provider {
+	for _, task := range target.Plan.Tasks {
+		if task.Repo == target.Name {
+			return task.Agent
+		}
+	}
+	return target.Plan.Tasks[0].Agent
+}
+
+func (target Target) resolveConflicts(ctx context.Context, dir string, mergeErr error) error {
+	files, err := git(ctx, dir, "diff", "--name-only", "--diff-filter=U")
+	if err != nil || files == "" {
+		return mergeErr
+	}
+	instructions := "Resolve ONLY the current merge conflicts, preserving both tasks. Do not commit. Files:\n" + files
+	if _, err = target.implement(ctx, dir, conflictRole, target.firstWorkerProvider(), instructions, nil); err != nil {
+		return err
+	}
+	for _, args := range [][]string{{"add", "-u"}, {"diff", "--cached", "--check"}, {"commit", "--no-edit"}} {
+		if _, err = git(ctx, dir, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (target Target) savedIntegration(ctx context.Context, ref string, commits []string) (string, error) {
+	saved, err := git(ctx, target.Dir, "for-each-ref", "--format=%(objectname)", ref)
+	if err != nil || saved == "" {
+		return "", err
+	}
+	for _, sha := range commits {
+		if _, err := git(ctx, target.Dir, "merge-base", "--is-ancestor", sha, saved); err != nil {
+			return "", errors.New("saved integration changed")
+		}
+	}
+	return saved, nil
+}
+
 func (target Target) mergeCommits(ctx context.Context, commits []string) (string, error) {
 	if len(commits) == 0 {
 		return target.Base, nil
@@ -193,48 +235,19 @@ func (target Target) mergeCommits(ctx context.Context, commits []string) (string
 		return "", err
 	}
 	defer lock.Close()
-	existing, err := git(ctx, target.Dir, "for-each-ref", "--format=%(objectname)", ref)
-	if err != nil {
-		return "", err
-	}
-	if existing != "" {
-		for _, sha := range commits {
-			if _, err := git(ctx, target.Dir, "merge-base", "--is-ancestor", sha, existing); err != nil {
-				return "", errors.New("saved integration changed")
-			}
-		}
-		return existing, nil
+	if saved, err := target.savedIntegration(ctx, ref, commits); err != nil || saved != "" {
+		return saved, err
 	}
 	dir, err := target.newTree(ctx, "integrate", target.Base)
 	if err != nil {
 		return "", err
 	}
 	for i, sha := range commits {
-		_, err = git(ctx, dir, "merge", "--no-ff", "--no-edit", "-m", fmt.Sprintf("Integrate task %d", i+1), sha)
-		if err == nil {
+		_, mergeErr := git(ctx, dir, "merge", "--no-ff", "--no-edit", "-m", fmt.Sprintf("Integrate task %d", i+1), sha)
+		if mergeErr == nil {
 			continue
 		}
-		files, listErr := git(ctx, dir, "diff", "--name-only", "--diff-filter=U")
-		if listErr != nil || files == "" {
-			return "", err
-		}
-		provider := target.Plan.Tasks[0].Agent
-		for _, task := range target.Plan.Tasks {
-			if task.Repo == target.Name {
-				provider = task.Agent
-				break
-			}
-		}
-		if _, err = target.implement(ctx, dir, "conflict", provider, "Resolve ONLY the current merge conflicts, preserving both tasks. Do not commit. Files:\n"+files, nil); err != nil {
-			return "", err
-		}
-		if _, err = git(ctx, dir, "add", "-u"); err != nil {
-			return "", err
-		}
-		if _, err = git(ctx, dir, "diff", "--cached", "--check"); err != nil {
-			return "", err
-		}
-		if _, err = git(ctx, dir, "commit", "--no-edit"); err != nil {
+		if err = target.resolveConflicts(ctx, dir, mergeErr); err != nil {
 			return "", err
 		}
 	}
@@ -401,6 +414,42 @@ func (target Target) pushRepository(ctx context.Context) (string, error) {
 	return name, err
 }
 
+func (run *Run) removeTrees(ctx context.Context, discard bool) error {
+	entries, err := os.ReadDir(run.path("trees"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		if entry.IsDir() {
+			errs = append(errs, run.removeTreeGroup(ctx, filepath.Join(run.path("trees"), entry.Name()), discard))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (run *Run) releaseResources(ctx context.Context, discard bool) error {
+	unfinished := run.Phase != phaseDone
+	if unfinished && !discard {
+		return errors.New("use clean --discard ID to abandon an inactive run, including uncommitted work")
+	}
+	if err := run.closePanels(ctx, discard); err != nil {
+		return err
+	}
+	if err := run.removeSimulator(ctx); err != nil {
+		return err
+	}
+	if err := run.removeTrees(ctx, discard); err != nil {
+		return err
+	}
+	if !run.Plan.designOnly() {
+		for _, target := range run.targets() {
+			target.dropPins(ctx)
+		}
+	}
+	return run.enterPhase(phaseCleaned)
+}
+
 func (run *Run) cleanup(ctx context.Context, discard, purge bool) error {
 	file, err := run.lock()
 	if err != nil {
@@ -412,39 +461,7 @@ func (run *Run) cleanup(ctx context.Context, discard, purge bool) error {
 		return err
 	}
 	if run.Phase != phaseCleaned {
-		interrupted := run.Phase != phaseDone
-		if interrupted && !discard {
-			return errors.New("use clean --discard ID to abandon an inactive run, including uncommitted work")
-		}
-		if err = run.closePanels(ctx, discard); err != nil {
-			return err
-		}
-		if err = run.removeSimulator(ctx); err != nil {
-			return err
-		}
-		entries, err := os.ReadDir(run.path("trees"))
-		if err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		var errs []error
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			dir := filepath.Join(run.path("trees"), entry.Name())
-			if err = run.removeTreeGroup(ctx, dir, discard); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		if len(errs) > 0 {
-			return errors.Join(errs...)
-		}
-		if !run.Plan.designOnly() {
-			for _, target := range run.targets() {
-				target.dropPins(ctx)
-			}
-		}
-		if err = run.enterPhase(phaseCleaned); err != nil {
+		if err = run.releaseResources(ctx, discard); err != nil {
 			return err
 		}
 	}

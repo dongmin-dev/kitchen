@@ -7,42 +7,64 @@ import (
 	"strings"
 )
 
+const (
+	designTaskOnUIFailure = 2
+	plannedPathMentioned  = 20
+	longestPathCredit     = 30
+	changedFileMentioned  = 100
+	focusedCommitTieBreak = 80
+)
+
+func mentions(detail, path string) bool {
+	return len(path) > 1 && strings.Contains(detail, path)
+}
+
+func (run *Run) changedFilesScore(ctx context.Context, task Task, sha, detail string) int {
+	files, err := git(ctx, run.target(task.Repo).Dir, "diff", "--name-only", "-z", sha+"^", sha)
+	if err != nil {
+		return 0
+	}
+	changed := strings.Split(strings.TrimSuffix(files, "\x00"), "\x00")
+	mentioned := 0
+	for _, path := range changed {
+		if mentions(detail, path) {
+			mentioned++
+		}
+	}
+	if mentioned == 0 {
+		return 0
+	}
+	return changedFileMentioned*mentioned + focusedCommitTieBreak/min(focusedCommitTieBreak, len(changed))
+}
+
+func (run *Run) ownershipScore(ctx context.Context, index int, failure Report) int {
+	task := run.Plan.Tasks[index]
+	score := 0
+	if task.NeedsDesign && (isUICheck(failure.Name) || failure.Name == figmaReviewCheck) {
+		score = designTaskOnUIFailure
+	}
+	for _, path := range task.Paths {
+		if mentions(failure.Detail, path) {
+			score += plannedPathMentioned + min(len(path), longestPathCredit)
+		}
+	}
+	if sha := run.TaskCommits[index]; sha != "" {
+		score += run.changedFilesScore(ctx, task, sha, failure.Detail)
+	}
+	return score
+}
+
 func (run *Run) owningTask(ctx context.Context, failure Report) int {
-	best, score := -1, -1
-	for i, task := range run.Plan.Tasks {
+	owner, best := -1, -1
+	for index, task := range run.Plan.Tasks {
 		if task.Repo != failure.Repo {
 			continue
 		}
-		points := 0
-		if task.NeedsDesign && (isUICheck(failure.Name) || failure.Name == figmaReviewCheck) {
-			points = 2
-		}
-		for _, path := range task.Paths {
-			if len(path) > 1 && strings.Contains(failure.Detail, path) {
-				points += 20 + min(len(path), 30)
-			}
-		}
-		if sha := run.TaskCommits[i]; sha != "" {
-			files, err := git(ctx, run.target(task.Repo).Dir, "diff", "--name-only", "-z", sha+"^", sha)
-			if err == nil {
-				paths := strings.Split(strings.TrimSuffix(files, "\x00"), "\x00")
-				matches := 0
-				for _, path := range paths {
-					if len(path) > 1 && strings.Contains(failure.Detail, path) {
-						matches++
-					}
-				}
-				if matches > 0 {
-					points += 100*matches + 80/min(80, len(paths))
-				}
-			}
-		}
-		if points > score {
-			best = i
-			score = points
+		if score := run.ownershipScore(ctx, index, failure); score > best {
+			owner, best = index, score
 		}
 	}
-	return best
+	return owner
 }
 
 func (run *Run) repair(ctx context.Context, failures []Report) error {
@@ -96,26 +118,25 @@ func (target Target) checkRole(name string) string {
 }
 
 func (run *Run) runChecks(ctx context.Context) []Report {
-	type assignment struct {
+	type targetCheck struct {
 		Target
 		Check
 	}
-	var coreChecks, uiChecks []assignment
+	var coreChecks, uiChecks []targetCheck
 	for _, target := range run.targets() {
 		if target.ReadOnly {
 			continue
 		}
 		for _, check := range target.plannedChecks() {
-			item := assignment{target, check}
 			if check.walksUI() {
-				uiChecks = append(uiChecks, item)
+				uiChecks = append(uiChecks, targetCheck{target, check})
 			} else {
-				coreChecks = append(coreChecks, item)
+				coreChecks = append(coreChecks, targetCheck{target, check})
 			}
 		}
 	}
 	var results []Report
-	for i, group := range [][]assignment{coreChecks, uiChecks} {
+	for i, group := range [][]targetCheck{coreChecks, uiChecks} {
 		batch := make([]Report, len(group))
 		parallel(ctx, len(group), run.Config.MaxParallel, func(index int) { batch[index] = group[index].cachedCheck(ctx, group[index].Check) })
 		results = append(results, batch...)

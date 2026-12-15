@@ -119,7 +119,7 @@ func (plan *Plan) designOnly() bool {
 }
 
 func (run *Run) setPlan(plan Plan) error {
-	if len(plan.Tasks) > 32 || strings.TrimSpace(plan.Acceptance) == "" || strings.TrimSpace(plan.Title) == "" || strings.ContainsAny(plan.Title, "\r\n") {
+	if len(plan.Tasks) > maxTasks || strings.TrimSpace(plan.Acceptance) == "" || strings.TrimSpace(plan.Title) == "" || strings.ContainsAny(plan.Title, "\r\n") {
 		return errors.New("invalid plan size, title or acceptance criteria")
 	}
 	plan.Design = strings.TrimSpace(plan.Design)

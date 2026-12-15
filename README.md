@@ -115,7 +115,7 @@ Then tell Chef what you want, for example:
 | `kitchen stop <id>` | Cancel a run and keep its work |
 | `kitchen resume --detach <id>` | Continue a stopped or blocked run |
 | `kitchen clean <id>` | Remove finished worktrees and panes and retry pending Codex deletions |
-| `kitchen build --out <path> -- <command>` | Build the committed `HEAD`, here or on an SSH builder |
+| `kitchen build [--out <path>] -- <command>` | Run a build or test command on a copy of this checkout, here or on an SSH builder |
 | `kitchen doctor` | Check tools, logins and the optional builder |
 
 Chef runs most of these for you. Ask it about progress and it will check.
@@ -134,7 +134,7 @@ Options go before the goal: `kitchen --local --test 'npm ci && npm test' "fix th
 | `--jobs <n>` | `4` | Workers or checks running at once, 1 to 8 |
 | `--fixes <n>` | `3` | Automatic fix rounds, 0 to 10 |
 | `--minutes <n>` | `45` | Time limit for one agent turn, test or question |
-| `--build-host <host>` | `~/.kitchen/build-host` | SSH builder for Expo iOS builds |
+| `--build-host <host>` | `~/.kitchen/build-host` | SSH builder that runs every build and test |
 | `--chef-model`, `--claude-model`, `--codex-model` | see above | Also `KITCHEN_CHEF`, `KITCHEN_CLAUDE`, `KITCHEN_CODEX` |
 
 Run records, logs and screenshots are kept in `~/.kitchen/<run-id>/`. Set `KITCHEN_STATE_DIR` to move them.
@@ -195,16 +195,29 @@ Start Kitchen in the folder that holds the repositories, for example `example/` 
 
 <br>
 
-Agents and simulators always run on your machine. Expo iOS builds and `kitchen build` can run on another Mac that you reach over SSH without a password. Nothing has to be installed there except the project's toolchain.
+Agents, browsers and simulators always run on your machine. With a builder set, every build and test runs on another Mac that you reach over SSH without a password:
+
+- Your `--test` command runs there.
+- The Expo iOS app is fingerprinted, built and repacked there.
+- Workers and checks send every command that installs dependencies, compiles, bundles, packages or tests the project there through `kitchen build`, and bring back only the products they run, install or serve locally.
+
+Nothing has to be installed there except the project's toolchain. A tool that is missing there stops the run. Kitchen does not fall back to your machine. Builds run one at a time.
 
 ```sh
 mkdir -p ~/.kitchen
 echo mac-mini > ~/.kitchen/build-host
 kitchen doctor
+kitchen build -- sh -c 'npm ci && npm test'
 kitchen build --out dist -- sh -c 'npm ci && npm run build'
 ```
 
-Only the committed `HEAD` is sent, and the path given with `--out` comes back under `~/.kitchen/artifacts/`.
+`kitchen build` runs the command in a fresh copy of the committed `HEAD`. The path given with `--out` comes back under `~/.kitchen/artifacts/`.
+
+| Option | Meaning |
+| --- | --- |
+| `--worktree` | Send uncommitted changes and new unignored files too |
+| `--siblings` | Also send the committed `HEAD` of each Git checkout beside this one, as `../<name>` |
+| `--host <host>` | Use another builder. An empty value builds on this machine |
 
 To keep builds and caches on an external drive, mount it at `/Volumes/SSD` on the builder and run this there once:
 

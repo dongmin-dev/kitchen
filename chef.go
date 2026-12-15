@@ -84,7 +84,7 @@ func openChef(ctx context.Context, config Config, goal string) error {
 	if builder == "" {
 		builder = "this machine"
 	}
-	policy := fmt.Sprintf("workers=%s, automatically open PRs=%t, extra required UI=%s, Figma forced=%t, Expo iOS builder=%s", config.Workers, !config.Local, config.RequiredUI, config.RequireFigma, builder)
+	policy := fmt.Sprintf("workers=%s, automatically open PRs=%t, extra required UI=%s, Figma forced=%t, builds and tests run on=%s", config.Workers, !config.Local, config.RequiredUI, config.RequireFigma, builder)
 	args := []string{"claude", "--dangerously-skip-permissions", "--model", config.ChefModel, "--effort", "high", "--append-system-prompt", project.chefPrompt(policy, config.MaxParallel)}
 	settings, err := chefHooks(executable)
 	if err != nil {

@@ -24,7 +24,7 @@ test "$1" = --dangerously-skip-permissions
 test "$3" = claude-mythos-5-2
 test "$6" = --append-system-prompt
 [[ "$7" = *'["one","two words","zeta"]'* ]]
-[[ "$7" = *'Expo iOS builder=mac-mini'* ]]
+[[ "$7" = *'builds and tests run on=mac-mini'* ]]
 [[ "$7" = *'automatically open PRs=true'* ]]
 [[ "$9" = *asyncRewake* ]]
 echo chef >> "$TRACE"

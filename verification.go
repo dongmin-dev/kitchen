@@ -232,6 +232,8 @@ func (target Target) prepareSimulator(ctx context.Context, dir string) (string, 
 			return "", cleanup, err
 		}
 		role += " The current Expo simulator app is installed from " + app + ". Launch by bundle ID from its Info.plist. Do not rebuild."
+	} else if target.Config.BuildHost != "" {
+		role += " Build this app for the iOS Simulator on the build machine with --out and install the returned copy on that UDID."
 	} else {
 		role += " Build and install this app for that UDID."
 	}

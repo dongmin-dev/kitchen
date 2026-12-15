@@ -36,7 +36,7 @@ const usage = `Kitchen · autonomous development
   kitchen resume [--detach] [--extra-fixes N] [--retry-missing] id    resume an interrupted or blocked run
   kitchen stop id                 request cancellation, retain checkpoints
   kitchen clean [--discard] [--purge] id   retire panes, delete their Codex threads and remove worktrees
-  kitchen build [--host HOST] --out PATH -- COMMAND   build committed HEAD
+  kitchen build [--host HOST] [--worktree] [--siblings] [--out PATH] -- COMMAND   run COMMAND on a copy of this checkout
   kitchen cache [--host HOST] [--clear NAME]  inspect or clear a remote SSD cache
   kitchen doctor [--build-host HOST]  check tools, authentication and optional SSH builder
 
@@ -348,7 +348,7 @@ func chefOptions(ctx context.Context, args []string) (Config, string, error) {
 	if err != nil {
 		return config, "", err
 	}
-	flags.StringVar(&config.BuildHost, "build-host", initial, "SSH builder for Expo iOS (empty for this machine)")
+	flags.StringVar(&config.BuildHost, "build-host", initial, "SSH builder for every build and test (empty for this machine)")
 	flags.BoolVar(&config.Local, "local", false, "start from current HEAD, never publish")
 	flags.IntVar(&config.MaxParallel, "jobs", 4, "max simultaneous workers or checks (1–8)")
 	flags.IntVar(&config.MaxFixes, "fixes", 3, "max automatic correction rounds (0–10)")

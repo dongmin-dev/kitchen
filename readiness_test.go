@@ -135,17 +135,80 @@ func TestBuildArchive(t *testing.T) {
 	run, err := dispatchTestRun(t, "--local")
 	must(t, err)
 	dest := t.TempDir()
-	must(t, buildArtifact(t.Context(), run.Dir, "", []string{"sh", "-c", "cp README \"$1\"", "sh", "a 'file"}, "a 'file", dest, os.Stderr))
+	build := Build{Checkouts: []Checkout{committed(run.Dir)}, Command: []string{"sh", "-c", "cp README \"$1\"", "sh", "a 'file"}, Out: "a 'file"}
+	must(t, build.run(t.Context(), dest, nil, os.Stderr))
 	if read(t, filepath.Join(dest, "a 'file")) != "base" {
 		t.Fatal("not the committed version")
 	}
 	for _, bad := range []string{"../outside", "/tmp/test", "-T", "."} {
-		if buildArtifact(t.Context(), run.Dir, "", []string{"true"}, bad, dest, os.Stderr) == nil {
+		build.Out = bad
+		if build.run(t.Context(), dest, nil, os.Stderr) == nil {
 			t.Fatal(bad)
 		}
 	}
+	build.Out = ""
+	build.Checkouts = append(build.Checkouts, committed(run.Dir))
+	if build.run(t.Context(), dest, nil, os.Stderr) == nil {
+		t.Fatal("accepted two inputs with one name")
+	}
 	if validHost("-oProxyCommand=unexpected") {
 		t.Fatal("invalid host accepted")
+	}
+}
+
+func TestBuildSendsWorktreeAndSiblings(t *testing.T) {
+	fixture(t, "build")
+	repo := gitOutput(t, "rev-parse", "--show-toplevel")
+	sibling := filepath.Join(filepath.Dir(repo), "sibling")
+	must(t, os.Mkdir(sibling, 0700))
+	must(t, os.WriteFile(filepath.Join(sibling, "contract"), []byte("contract"), 0600))
+	for _, args := range [][]string{{"init", "-b", "main"}, {"add", "."}, {"commit", "-m", "contract"}} {
+		_, err := git(t.Context(), sibling, args...)
+		must(t, err)
+	}
+	must(t, os.WriteFile("new", []byte("untracked"), 0600))
+	must(t, os.WriteFile(".gitignore", []byte("ignored\n"), 0600))
+	must(t, os.WriteFile("ignored", []byte("local"), 0600))
+	seen := filepath.Join(t.TempDir(), "seen")
+	command := []string{"--", "sh", "-c", `test ! -e ignored && cat README new ../sibling/contract > "$1"`, "sh", seen}
+	if buildCLI(t.Context(), append([]string{"--host="}, command...)) == nil {
+		t.Fatal("sent uncommitted changes without --worktree")
+	}
+	must(t, buildCLI(t.Context(), append([]string{"--host=", "--worktree", "--siblings"}, command...)))
+	if read(t, seen) != "uncommitted"+"untracked"+"contract" {
+		t.Fatal(read(t, seen))
+	}
+	if gitOutput(t, "diff", "--cached", "--name-only") != "" || read(t, "README") != "uncommitted" {
+		t.Fatal("changed the user's checkout")
+	}
+}
+
+func TestBuilderRunsTestsAndInstructsAgents(t *testing.T) {
+	fixture(t, "")
+	must(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), "ssh"), []byte("#!/bin/sh\necho ssh >> \"$TRACE.ssh\"\nfor command; do :; done\nexec /bin/sh -c \"$command\"\n"), 0700))
+	run, err := startRun(t, "--local", "--build-host", "builder", "--test", `test -s a && test -s b && case "$PWD" in */kitchen-build.*) ;; *) exit 1;; esac`)
+	must(t, err)
+	if run.Phase != "done" || read(t, os.Getenv("TRACE")+".ssh") == "" {
+		t.Fatal(run)
+	}
+	assignment := func(role string) string {
+		t.Helper()
+		files, err := filepath.Glob(filepath.Join(run.dir, "*-"+role+"-*.md"))
+		must(t, err)
+		if len(files) == 0 {
+			t.Fatal(role)
+		}
+		return read(t, files[0])
+	}
+	if !strings.Contains(assignment("worker-1"), "build --host 'builder' --worktree -- COMMAND") || !strings.Contains(assignment("r0-review-codex"), "build --host 'builder' -- COMMAND") {
+		t.Fatal("agents not sent to the builder")
+	}
+	project := &Run{Config: Config{BuildHost: "builder"}, Repositories: make([]Repository, 2)}
+	if rules, err := project.builderRules(false); err != nil || !strings.Contains(rules, "build --host 'builder' --siblings -- COMMAND") {
+		t.Fatal(rules, err)
+	}
+	if rules, err := (&Run{}).builderRules(true); err != nil || rules != "" {
+		t.Fatal(rules, err)
 	}
 }
 

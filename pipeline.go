@@ -137,7 +137,7 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 		check.instructions = simulatorInstructions + " " + check.instructions
 	}
 	if check.name == testsCheck && target.Config.TestCommand != "" {
-		log, err := target.runTestCommand(ctx, dir)
+		log, err := target.runTestCommand(ctx, dir, heads)
 		switch {
 		case log == "":
 			report.Detail = err.Error()
@@ -165,13 +165,30 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 	return
 }
 
-func (target Target) runTestCommand(ctx context.Context, dir string) (log string, err error) {
+func (target Target) buildInputs(dir string, heads map[string]string) []Checkout {
+	inputs := []Checkout{committed(dir)}
+	if target.Name == "" {
+		return inputs
+	}
+	for _, repo := range target.Repositories {
+		if repo.Name != target.Name && heads[repo.Name] != "" {
+			inputs = append(inputs, committed(filepath.Join(filepath.Dir(dir), repo.Name)))
+		}
+	}
+	return inputs
+}
+
+func (target Target) runTestCommand(ctx context.Context, dir string, heads map[string]string) (log string, err error) {
 	file, err := os.CreateTemp(target.dir, "tests-*.log")
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
-	cmd := newProcess(ctx, dir, "/bin/sh", "-c", target.Config.TestCommand)
+	command := []string{"/bin/sh", "-c", target.Config.TestCommand}
+	if target.Config.BuildHost != "" {
+		return file.Name(), Build{Host: target.Config.BuildHost, Checkouts: target.buildInputs(dir, heads), Command: command}.run(ctx, "", file, file)
+	}
+	cmd := newProcess(ctx, dir, command...)
 	cmd.Stdout = file
 	cmd.Stderr = file
 	return file.Name(), cmd.Run()
@@ -203,7 +220,12 @@ func (target Target) askCheck(ctx context.Context, dir string, check Check, head
 		}()
 		check.instructions += "\nDisposable build directory: " + scratch + "\nKeep build products, exports, dependencies and caches in the disposable directory or ignored checkout paths. Save logs, screenshots and diagnostics at the top level of the evidence directory. Its export, web, ios, dist, build and node_modules subdirectories are reserved for disposable builds and removed after the check.\n"
 	}
-	prompt := target.brief() + target.scopeNote(heads) + fmt.Sprintf("Inspect git diff %s..%s. Run ID %s. Evidence directory: %s\n", target.Base, target.Candidate, target.ID, evidence) + check.instructions + verdictRules
+	builder, err := target.builderRules(false)
+	if err != nil {
+		report.Detail = err.Error()
+		return
+	}
+	prompt := target.brief() + target.scopeNote(heads) + fmt.Sprintf("Inspect git diff %s..%s. Run ID %s. Evidence directory: %s\n", target.Base, target.Candidate, target.ID, evidence) + check.instructions + builder + verdictRules
 	effort := "medium"
 	if check.reviews() {
 		effort = "high"

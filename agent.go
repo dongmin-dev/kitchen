@@ -199,9 +199,41 @@ func (run *Run) brief() string {
 	}
 	return extra + "Goal: " + run.Goal + "\nPlan: " + toJSON(run.Plan) + "\nOrchestrator clarifications: " + toJSON(run.Clarifications) + "\n"
 }
+
+const builderInstructions = `
+Builds and tests run on the build machine %s, never on this machine. Run every command that installs dependencies, compiles, bundles, packages or tests the project from inside a checkout as:
+%s -- COMMAND
+It sends %s to a fresh copy on the build machine, runs COMMAND at the root of that copy and relays its output and exit status. Nothing persists between calls, so put dependent steps in one sh -c command. To run, install or serve a product on this machine, add --out PATH before the -- separator. PATH is relative to the checkout root, and the last line printed is where the returned copy is on this machine. Delete returned copies you no longer need. Calls wait for each other and can take many minutes, so batch the work and allow a long timeout. Use this machine only to read and edit files and to drive the browser, simulator or desktop UI. If the build machine lacks a required tool or service, return BLOCKED naming it. Never fall back to a local build or test.
+`
+
+func (run *Run) builderRules(sendsWorktree bool) (string, error) {
+	if run.Config.BuildHost == "" {
+		return "", nil
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	command := "KITCHEN_STATE_DIR=" + shellQuote(stateDir()) + " " + shellQuote(executable) + " build --host " + shellQuote(run.Config.BuildHost)
+	sent := "the committed HEAD of that checkout"
+	if sendsWorktree {
+		command += " --worktree"
+		sent = "that checkout as it stands, without ignored files,"
+	}
+	if len(run.Repositories) > 1 {
+		command += " --siblings"
+		sent += " and the committed sibling checkouts as ../NAME"
+	}
+	return fmt.Sprintf(builderInstructions, run.Config.BuildHost, command, sent), nil
+}
+
 func (run *Run) implement(ctx context.Context, dir, role string, provider Provider, instructions string, siblings map[string]string) ([]string, error) {
+	builder, err := run.builderRules(true)
+	if err != nil {
+		return nil, err
+	}
 	prompt := run.brief() + instructions + `
-Implement the assignment now, including tests. Leave changes uncommitted in this worktree. Do not add secrets or build outputs. The controller stages non-ignored changes. Return PASS with a summary when ready, BLOCKED for missing prerequisites, ERROR for tool failure, or FAIL if incomplete.`
+Implement the assignment now, including tests. Leave changes uncommitted in this worktree. Do not add secrets or build outputs. The controller stages non-ignored changes. Return PASS with a summary when ready, BLOCKED for missing prerequisites, ERROR for tool failure, or FAIL if incomplete.` + builder
 	var report Report
 	applied, err := run.runAgent(ctx, Assignment{Dir: dir, Role: role, Provider: provider, Effort: "high", Prompt: prompt, Schema: reportSchema, Siblings: siblings}, &report)
 	if err != nil {

@@ -45,4 +45,6 @@ export XDG_CACHE_HOME="$base/tmp/cache" PYTHONPYCACHEPREFIX="$base/tmp/pycache"
 export CLANG_MODULE_CACHE_PATH="$base/derived-data/ModuleCache.noindex"
 export SWIFT_MODULECACHE_PATH="$base/derived-data/SwiftModuleCache.noindex"
 [ ! -L "$base/.builder.lock" ] || fail 'invalid lock file'
-exec /usr/bin/lockf -k -t 0 "$base/.builder.lock" /bin/sh -c "$script"
+patience=0
+[ "$mode" != build ] || patience=1800
+exec /usr/bin/lockf -k -t "$patience" "$base/.builder.lock" /bin/sh -c "$script"

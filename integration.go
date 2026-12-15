@@ -56,10 +56,14 @@ func (run *Run) checkIntegration(ctx context.Context) (result Report) {
 	if err != nil {
 		return fail(err)
 	}
+	builder, err := run.builderRules(false)
+	if err != nil {
+		return fail(err)
+	}
 	prompt := run.brief() + fmt.Sprintf(`
 Verify cross-repository integration of these exact checkouts. The current directory is an isolated parent, not a Git repository. The following JSON maps its assigned child directories to committed revisions: %s
 Exercise the interfaces and end-to-end acceptance criteria across them. Inspect producers and consumers, run the applicable integration or contract tests, and verify compatibility of the combined changes. For independent changes demonstrate that there is no shared contract. Cite concrete commands, paths, results and any limits. Missing prerequisites are BLOCKED. On FAIL set repo to the exact changed repository responsible for the repair and include repository-relative paths. Use no other checkout. Keep generated files in ignored paths or temporary directories. Evidence directory: %s
-`, toJSON(heads), evidence) + verdictRules
+`, toJSON(heads), evidence) + builder + verdictRules
 	var answer Report
 	role := fmt.Sprintf("r%d-integration", run.Round)
 	if _, err = run.runAgent(ctx, Assignment{Dir: group, Role: role, Provider: codex, Effort: "high", Prompt: prompt, Schema: run.projectReportSchema()}, &answer); err != nil {

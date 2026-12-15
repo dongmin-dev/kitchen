@@ -83,8 +83,8 @@ func TestComposer(t *testing.T) {
 		{"───\n› Ask Codex to do anything\n───", "codex", "Ask Codex to do anything", true},
 		{"no draft", "codex", "", false},
 	} {
-		if got, ok := composer(tc.screen, tc.provider); got != tc.want || ok != tc.ok {
-			t.Errorf("composer(%q) = %q %t", tc.screen, got, ok)
+		if got, ok := composerDraft(tc.screen, tc.provider); got != tc.want || ok != tc.ok {
+			t.Errorf("composerDraft(%q) = %q %t", tc.screen, got, ok)
 		}
 	}
 }

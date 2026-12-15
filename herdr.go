@@ -209,68 +209,138 @@ func delay(ctx context.Context, d time.Duration) error {
 		return nil
 	}
 }
-func (j *Job) agentTurn(ctx context.Context, dir, name, provider, effort, prompt, schema string, out any, session *panel) (err error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(j.Config.Minutes)*time.Minute)
-	defer cancel()
-	var b [6]byte
-	if _, e := rand.Read(b[:]); e != nil {
-		return e
-	}
 
-	key := hex.EncodeToString(b[:])
-	p := panel{Role: name, Provider: provider, Name: "k-" + name + "-" + key}
-	if len(p.Name) > 32 {
-		p.Name = "k-" + key
+const handoffGrace = 30 * time.Second
+
+func (p *panel) enter(state string) error {
+	if p.State == state {
+		return nil
 	}
-	stem := fmt.Sprintf("%d-%s-%s", time.Now().UnixNano(), name, key)
-	path := j.path("panel-" + stem + ".json")
-	task := j.path(stem + ".md")
-	result := j.path(stem + ".json")
+	p.State = state
+	return save(p.path, p)
+}
+
+func (j *Job) agentFlags(provider, effort string) ([]string, error) {
+	switch provider {
+	case "claude":
+		return []string{"--dangerously-skip-permissions", "--model", j.Config.Claude, "--effort", effort}, nil
+	case "codex":
+		return []string{"--dangerously-bypass-approvals-and-sandbox", "--model", j.Config.Codex, "-c", "model_reasoning_effort=" + effort}, nil
+	}
+	return nil, errors.New("invalid agent provider")
+}
+
+func handoffInstructions(schema, result string) string {
 	// The TUI's final screen and the ready state alone cannot prove completion.
-	instructions := rules + prompt + fmt.Sprintf(`
+	return fmt.Sprintf(`
 
 Keep this interactive session updated with short progress messages. When finished, write exactly one JSON object matching this schema to the absolute path below. This external Kitchen handoff is required even for read-only roles. Write it as the last action, then give a brief visible summary and wait. Do not type commands in other panes.
 Schema: %s
 Result file: %s
 `, schema, result)
-	if e := os.WriteFile(task, []byte(instructions), 0600); e != nil {
-		return e
-	}
-	var flags []string
-	switch provider {
-	case "claude":
-		model := j.Config.Claude
+}
 
-		flags = []string{"--dangerously-skip-permissions", "--model", model, "--effort", effort}
-	case "codex":
-		flags = []string{"--dangerously-bypass-approvals-and-sandbox", "--model", j.Config.Codex, "-c", "model_reasoning_effort=" + effort}
-	default:
-		return errors.New("invalid agent provider")
-	}
-	p.Dir = dir
-	reuse := false
-	if old, ok := j.reusable(ctx, name, dir); ok && old.Provider == provider {
+func (j *Job) claimPanel(ctx context.Context, dir, role, provider, key, stem string, session panel) (p panel, reused bool, err error) {
+	if old, ok := j.reusable(ctx, role, dir); ok && old.Provider == provider {
 		if session.Name != "" && (old.Name != session.Name || old.Pane != session.Pane) {
-			return errors.New("original agent changed during decision")
+			return p, false, errors.New("original agent changed during decision")
 		}
-		p = old
-		path = old.path
-		reuse = true
-	} else if session.Name != "" {
-		return errors.New("original worker unavailable, refusing to replace an agent during a decision")
-	} else if e := j.openPanel(ctx, dir, &p); e != nil {
-		return e
+		return old, true, nil
 	}
-	p.Peers = session.Peers
-	update := func(state string) error {
-		if p.State == state {
+	if session.Name != "" {
+		return p, false, errors.New("original worker unavailable, refusing to replace an agent during a decision")
+	}
+	p = panel{Role: role, Provider: provider, Name: "k-" + role + "-" + key, Dir: dir, path: j.path("panel-" + stem + ".json")}
+	if len(p.Name) > 32 {
+		p.Name = "k-" + key
+	}
+	return p, false, j.openPanel(ctx, dir, &p)
+}
+
+func (p *panel) launch(ctx context.Context, flags []string) error {
+	args := append([]string{"agent", "start", p.Name, "--kind", p.Provider, "--pane", p.Pane, "--timeout", "60000", "--"}, flags...)
+	for attempt := 0; ; attempt++ {
+		_, err := herdr(ctx, args...)
+		if err == nil {
 			return nil
 		}
-		p.State = state
-		return save(path, p)
+		stillLoading := strings.Contains(err.Error(), "agent_not_ready")
+		paneBusy := strings.Contains(err.Error(), "agent_pane_busy")
+		if stillLoading {
+			return nil
+		}
+		if !paneBusy || attempt >= 20 {
+			return err
+		}
+		if err = delay(ctx, time.Second); err != nil {
+			return err
+		}
 	}
-	if e := update("starting"); e != nil {
-		return e
+}
+
+func (p *panel) awaitHandoff(ctx context.Context, out any) error {
+	var idleSince time.Time
+	for {
+		state, err := p.observe(ctx)
+		if err != nil {
+			return err
+		}
+		if state == "blocked" {
+			return errDialog
+		}
+		if err = p.enter(state); err != nil {
+			return err
+		}
+		if state != "idle" && state != "done" {
+			idleSince = time.Time{}
+		} else {
+			data, err := os.ReadFile(p.Pending)
+			if err == nil {
+				if err = decode(data, out); err != nil {
+					return fmt.Errorf("invalid handoff %s: %w", p.Pending, err)
+				}
+				return nil
+			}
+			if !os.IsNotExist(err) {
+				return err
+			}
+			if idleSince.IsZero() {
+				idleSince = time.Now()
+			} else if time.Since(idleSince) >= handoffGrace {
+				return errors.New("agent settled without a handoff. Orchestrator must inspect before using resume --retry-missing")
+			}
+		}
+		if err = delay(ctx, 1500*time.Millisecond); err != nil {
+			return err
+		}
+	}
+}
+
+func (j *Job) agentTurn(ctx context.Context, dir, name, provider, effort, prompt, schema string, out any, session *panel) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(j.Config.Minutes)*time.Minute)
+	defer cancel()
+	flags, err := j.agentFlags(provider, effort)
+	if err != nil {
+		return err
+	}
+	var random [6]byte
+	if _, err = rand.Read(random[:]); err != nil {
+		return err
+	}
+	key := hex.EncodeToString(random[:])
+	stem := fmt.Sprintf("%d-%s-%s", time.Now().UnixNano(), name, key)
+	task := j.path(stem + ".md")
+	result := j.path(stem + ".json")
+	if err = os.WriteFile(task, []byte(rules+prompt+handoffInstructions(schema, result)), 0600); err != nil {
+		return err
+	}
+	p, reused, err := j.claimPanel(ctx, dir, name, provider, key, stem, *session)
+	if err != nil {
+		return err
+	}
+	p.Peers = session.Peers
+	if err = p.enter("starting"); err != nil {
+		return err
 	}
 	fmt.Printf("  → %-18s %s · %s · %s\n", name, provider, p.Pane, p.Name)
 	submitted := false
@@ -279,89 +349,45 @@ Result file: %s
 			if submitted && ctx.Err() != nil {
 				p.interrupt()
 			}
-			_ = update("stopped")
+			_ = p.enter("stopped")
 			err = fmt.Errorf("%s in %s (%s): %w", name, p.Pane, p.Name, err)
 		}
 	}()
-	args := append([]string{"agent", "start", p.Name, "--kind", provider, "--pane", p.Pane, "--timeout", "60000", "--"}, flags...)
-	for attempt := 0; !reuse; attempt++ {
-		_, e := herdr(ctx, args...)
-		if e == nil {
-			break
-		}
-		if strings.Contains(e.Error(), "agent_not_ready") {
-			break
-		}
-		if !strings.Contains(e.Error(), "agent_pane_busy") || attempt >= 20 {
-			return e
-		}
-		if e = delay(ctx, time.Second); e != nil {
-			return e
+	if !reused {
+		if err = p.launch(ctx, flags); err != nil {
+			return err
 		}
 	}
-	ready, e := p.waitReady(ctx, !reuse)
-	if e != nil {
-		return e
+	ready, err := p.waitReady(ctx, !reused)
+	if err != nil {
+		return err
 	}
 	p.Pending = result
 	p.Recheck = j.Phase == "confirming decisions"
 	if strings.HasPrefix(name, "worker-") {
-		p.Revision, e = git(ctx, dir, "rev-parse", "HEAD")
-		if e != nil {
-			return e
+		if p.Revision, err = git(ctx, dir, "rev-parse", "HEAD"); err != nil {
+			return err
 		}
 	}
-	if e = update("submitting"); e != nil {
-		return e
+	if err = p.enter("submitting"); err != nil {
+		return err
 	}
 	submitted = true
-	if e = p.deliver(ctx, ready, assignmentPrompt(name, task)); e != nil {
-		return e
+	if err = p.deliver(ctx, ready, assignmentPrompt(name, task)); err != nil {
+		return err
 	}
-	if e = update("sent"); e != nil {
-		return e
+	if err = p.enter("sent"); err != nil {
+		return err
 	}
-	var idleSince time.Time
-	for {
-		state, e := p.observe(ctx)
-		if e != nil {
-			return e
-		}
-		if state == "blocked" {
-			return errDialog
-		}
-		if e = update(state); e != nil {
-			return e
-		}
-		if state == "idle" || state == "done" {
-			data, e := os.ReadFile(result)
-			if e == nil {
-				if e = decode(data, out); e != nil {
-					return fmt.Errorf("invalid handoff %s: %w", result, e)
-				}
-				p.Pending = ""
-				p.path = path
-				*session = p
-				if status, _ := handoff(out); status == "ASK" && strings.Contains(schema, `"ASK"`) {
-					return update("waiting-chef")
-				}
-				return update("finished")
-			}
-			if !os.IsNotExist(e) {
-				return e
-			}
-			if idleSince.IsZero() {
-				idleSince = time.Now()
-			} else if time.Since(idleSince) >= 30*time.Second {
-				return errors.New("agent settled without a handoff. Orchestrator must inspect before using resume --retry-missing")
-			}
-		} else {
-			idleSince = time.Time{}
-		}
-		if e = delay(ctx, 1500*time.Millisecond); e != nil {
-			return e
-		}
+	if err = p.awaitHandoff(ctx, out); err != nil {
+		return err
 	}
+	p.Pending = ""
+	*session = p
+	if status, _ := handoff(out); status == "ASK" && strings.Contains(schema, `"ASK"`) {
+		return p.enter("waiting-chef")
+	}
+	return p.enter("finished")
 }
 
 func (j *Job) closePanels(ctx context.Context, discard bool) error {

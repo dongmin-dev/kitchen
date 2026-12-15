@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -59,15 +60,23 @@ func (p *panel) screen(ctx context.Context) string {
 	return r.Result.Read.Text
 }
 
-func composer(screen, provider string) (string, bool) {
+var dialogFooters = []string{"enter to select", "esc to cancel", "enter to confirm", "enter to submit", "enter continue", "enter to continue", "esc skip"}
+
+func inputBorder(line string) bool {
+	return strings.HasPrefix(line, "───") && strings.Trim(line, "─") == ""
+}
+
+func showsDialog(lines []string) bool {
+	footer := strings.ToLower(strings.Join(lines, "\n"))
+	return slices.ContainsFunc(dialogFooters, func(hint string) bool { return strings.Contains(footer, hint) })
+}
+
+func composerDraft(screen, provider string) (draft string, found bool) {
 	marker := "›"
 	if provider == "claude" {
 		marker = "❯"
 	}
 	lines := strings.Split(screen, "\n")
-	border := func(line string) bool {
-		return strings.HasPrefix(line, "───") && strings.Trim(line, "─") == ""
-	}
 	for i := range lines {
 		lines[i] = strings.TrimSpace(lines[i])
 	}
@@ -76,24 +85,22 @@ func composer(screen, provider string) (string, bool) {
 		if !ok {
 			continue
 		}
-		if !border(lines[i-1]) {
+		if !inputBorder(lines[i-1]) || showsDialog(lines[i:]) {
 			return "", false
 		}
-		footer := strings.ToLower(strings.Join(lines[i:], "\n"))
-		for _, hint := range []string{"enter to select", "esc to cancel", "enter to confirm", "enter to submit", "enter continue", "enter to continue", "esc skip"} {
-			if strings.Contains(footer, hint) {
-				return "", false
-			}
-		}
-		for _, l := range lines[i+1:] {
-			if border(l) {
+		for _, line := range lines[i+1:] {
+			if inputBorder(line) {
 				return strings.TrimSpace(body), true
 			}
-			body += "\n" + l
+			body += "\n" + line
 		}
 		return "", false
 	}
 	return "", false
+}
+
+func placeholderOnly(draft string) bool {
+	return draft == "" || draft == "Ask Codex to do anything" || strings.HasPrefix(draft, "Try \"")
 }
 
 // Soft wraps may consume a space or split a path.
@@ -128,82 +135,109 @@ func (p *panel) started(ctx context.Context, before agentInfo) (bool, error) {
 	return false, nil
 }
 
-func (p *panel) deliver(ctx context.Context, before agentInfo, text string) error {
-	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
-	defer cancel()
-	initial := p.screen(ctx)
-	for attempt := 0; ; attempt++ {
-		r, err := herdr(ctx, "agent", "prompt", p.Name, text, "--wait", "--until", "working", "--until", "blocked", "--timeout", "12000")
-		if err == nil {
-			a := r.Result.Agent
-			if err := p.identify(a); err != nil {
-				return err
-			}
-			if a.State == "blocked" {
-				return errDialog
-			}
-			if a.State == "working" {
-				return nil
-			}
-			err = errDelivery
-		}
+func (p *panel) prompt(ctx context.Context, text string) error {
+	r, err := herdr(ctx, "agent", "prompt", p.Name, text, "--wait", "--until", "working", "--until", "blocked", "--timeout", "12000")
+	if err != nil {
 		if strings.Contains(err.Error(), "agent_blocked") {
 			return errDialog
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		// Herdr rejects agent_not_ready before writing any bytes.
-		if attempt == 0 && strings.Contains(err.Error(), "agent_not_ready") {
-			if err := delay(ctx, 350*time.Millisecond); err != nil {
-				return err
-			}
-			before, err = p.waitReady(ctx, false)
-			if err != nil {
-				return err
-			}
-			initial = p.screen(ctx)
-			continue
-		}
-		if ok, e := p.started(ctx, before); ok || e != nil {
-			return e
-		}
-		if attempt != 0 || !strings.Contains(err.Error(), "agent_prompt_stalled") {
-			return fmt.Errorf("%w: %v", errDelivery, err)
-		}
-		// A stall can also mean late detection.
-		screen := p.screen(ctx)
-		if e := delay(ctx, 750*time.Millisecond); e != nil {
-			return e
-		}
-		next := p.screen(ctx)
-		if ok, e := p.started(ctx, before); ok || e != nil {
-			return e
-		}
-		draft, found := composer(screen, p.Provider)
-		again, stable := composer(next, p.Provider)
-		if !found || !stable || draft != again {
-			return errDelivery
-		}
-		if sameDraft(draft, text) && screen != initial {
-			fmt.Println("  ↻ submitting the existing draft for", p.Name)
-			if _, e := herdr(ctx, "agent", "send-keys", p.Name, "enter"); e != nil {
-				return e
-			}
-			for i := 0; i < 20; i++ {
-				if e := delay(ctx, 300*time.Millisecond); e != nil {
-					return e
-				}
-				if ok, e := p.started(ctx, before); ok || e != nil {
-					return e
-				}
-			}
-			return errDelivery
-		}
-		empty := draft == "" || draft == "Ask Codex to do anything" || strings.HasPrefix(draft, "Try \"")
-		if !empty || initial != screen || screen != next || strings.Contains(screen, strings.TrimSuffix(p.Pending, ".json")) {
-			return errDelivery
-		}
-		fmt.Println("  ↻ retrying unchanged input for", p.Name)
+		return fmt.Errorf("%w: %v", errDelivery, err)
 	}
+	a := r.Result.Agent
+	if err := p.identify(a); err != nil {
+		return err
+	}
+	switch a.State {
+	case "blocked":
+		return errDialog
+	case "working":
+		return nil
+	}
+	return errDelivery
+}
+
+func (p *panel) unlessStarted(ctx context.Context, before agentInfo, doubt error) error {
+	if ok, err := p.started(ctx, before); ok || err != nil {
+		return err
+	}
+	return doubt
+}
+
+func (p *panel) submitDraft(ctx context.Context, before agentInfo) error {
+	fmt.Println("  ↻ submitting the existing draft for", p.Name)
+	if _, err := herdr(ctx, "agent", "send-keys", p.Name, "enter"); err != nil {
+		return err
+	}
+	for i := 0; i < 20; i++ {
+		if err := delay(ctx, 300*time.Millisecond); err != nil {
+			return err
+		}
+		if ok, err := p.started(ctx, before); ok || err != nil {
+			return err
+		}
+	}
+	return errDelivery
+}
+
+func (p *panel) recoverStall(ctx context.Context, before agentInfo, text, untouched string) (resend bool, err error) {
+	if ok, err := p.started(ctx, before); ok || err != nil {
+		return false, err
+	}
+	// A stall can also mean late detection.
+	screen := p.screen(ctx)
+	if err := delay(ctx, 750*time.Millisecond); err != nil {
+		return false, err
+	}
+	settled := p.screen(ctx)
+	if ok, err := p.started(ctx, before); ok || err != nil {
+		return false, err
+	}
+	draft, found := composerDraft(screen, p.Provider)
+	again, stable := composerDraft(settled, p.Provider)
+	if !found || !stable || draft != again {
+		return false, errDelivery
+	}
+	if sameDraft(draft, text) && screen != untouched {
+		return false, p.submitDraft(ctx, before)
+	}
+	screenUnchanged := untouched == screen && screen == settled
+	mentionsAssignment := strings.Contains(screen, strings.TrimSuffix(p.Pending, ".json"))
+	if !placeholderOnly(draft) || !screenUnchanged || mentionsAssignment {
+		return false, errDelivery
+	}
+	fmt.Println("  ↻ retrying unchanged input for", p.Name)
+	return true, nil
+}
+
+func (p *panel) deliver(ctx context.Context, before agentInfo, text string) error {
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	untouched := p.screen(ctx)
+	err := p.prompt(ctx, text)
+	if !errors.Is(err, errDelivery) {
+		return err
+	}
+	switch {
+	// Herdr rejects agent_not_ready before writing any bytes.
+	case strings.Contains(err.Error(), "agent_not_ready"):
+		if err = delay(ctx, 350*time.Millisecond); err != nil {
+			return err
+		}
+		if before, err = p.waitReady(ctx, false); err != nil {
+			return err
+		}
+	case strings.Contains(err.Error(), "agent_prompt_stalled"):
+		if resend, err := p.recoverStall(ctx, before, text, untouched); !resend {
+			return err
+		}
+	default:
+		return p.unlessStarted(ctx, before, err)
+	}
+	if err = p.prompt(ctx, text); !errors.Is(err, errDelivery) {
+		return err
+	}
+	return p.unlessStarted(ctx, before, err)
 }

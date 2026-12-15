@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// The generated launcher re-enters this executable, just as it does when
-// installed. The child processes only need the build subcommands.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && (os.Args[1] == "_build" || os.Args[1] == "build") {
 		main()
@@ -19,7 +17,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestChefBuildHost(t *testing.T) {
+func TestChefBuildHostStaysWithSession(t *testing.T) {
 	fixture(t, "")
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	t.Setenv("KITCHEN_WATCH_KEY", "")
@@ -43,7 +41,6 @@ echo "built on $BUILDER"
 	for key, value := range config.Env {
 		t.Setenv(key, value)
 	}
-	// A second Chef uses the same tools with a different session host.
 	_, err = chefHooks(exe, "other")
 	must(t, err)
 	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-ec", `test "$KITCHEN_BUILD_HOST" = fixture; /usr/bin/xcodebuild build`)
@@ -80,7 +77,6 @@ echo "${0##*/} $*"
 `
 		must(t, os.WriteFile(filepath.Join(builder, tool), []byte(script), 0700))
 	}
-	// Each generated entry point dispatches to the SSH fixture.
 	bin := run.buildBin()
 	for _, shell := range []string{"/bin/zsh", "/bin/bash"} {
 		if _, err := os.Stat(shell); os.IsNotExist(err) {
@@ -107,9 +103,9 @@ echo returned
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", shell, err, output)
 		}
-		for _, s := range []string{"xcodebuild -version", "xcodebuild build", "pio run", "npm run build", "node scripts/build.js", "pinned", "swift build", "go test ./...", "returned"} {
-			if !strings.Contains(string(output), s) {
-				t.Fatalf("%s: missing %q in %s", shell, s, output)
+		for _, expected := range []string{"xcodebuild -version", "xcodebuild build", "pio run", "npm run build", "node scripts/build.js", "pinned", "swift build", "go test ./...", "returned"} {
+			if !strings.Contains(string(output), expected) {
+				t.Fatalf("%s: missing %q in %s", shell, expected, output)
 			}
 		}
 	}

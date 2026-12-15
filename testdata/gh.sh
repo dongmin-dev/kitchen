@@ -1,5 +1,8 @@
 #!/bin/sh
 set -eu
+if [ "$1 $2" = "repo view" ]; then
+  test "$3" = "$(git remote get-url --push origin)"
+fi
 if [ "${MODE#project}" != "$MODE" ]; then
   name=$(basename "$PWD" | tr ' ' '-')
   case "$1 $2" in

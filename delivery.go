@@ -27,9 +27,8 @@ func assignmentPrompt(role, task string) string {
 }
 
 func (agent HerdrAgent) acceptsPrompt(fresh bool) bool {
-	// Herdr can recognize a fresh Codex composer before its first idle event.
-	return agent.InteractiveReady && !agent.LaunchPending && (agent.Status.awaitsInput() ||
-		(fresh && agent.Provider == codex && agent.Status == agentUnknown))
+	freshCodexComposer := fresh && agent.Provider == codex && agent.Status == agentUnknown
+	return agent.InteractiveReady && !agent.LaunchPending && (agent.Status.awaitsInput() || freshCodexComposer)
 }
 
 func (panel *Panel) waitReady(ctx context.Context, fresh bool) (HerdrAgent, error) {
@@ -103,8 +102,7 @@ func placeholderOnly(draft string) bool {
 	return draft == "" || draft == "Ask Codex to do anything" || strings.HasPrefix(draft, "Try \"")
 }
 
-// Soft wraps may consume a space or split a path.
-func sameDraft(body, prompt string) bool {
+func matchesWrappedPrompt(body, prompt string) bool {
 	for _, line := range strings.Split(body, "\n") {
 		rest, ok := strings.CutPrefix(prompt, line)
 		if !ok {
@@ -182,30 +180,29 @@ func (panel *Panel) submitDraft(ctx context.Context, before HerdrAgent) error {
 	return errDelivery
 }
 
-func (panel *Panel) recoverStall(ctx context.Context, before HerdrAgent, text, untouched string) (resend bool, err error) {
+func (panel *Panel) recoverStall(ctx context.Context, before HerdrAgent, text, screenBeforeSend string) (resend bool, err error) {
 	if ok, err := panel.turnStarted(ctx, before); ok || err != nil {
 		return false, err
 	}
-	// A stall can also mean late detection.
-	screen := panel.visibleScreen(ctx)
+	initialScreen := panel.visibleScreen(ctx)
 	if err := sleep(ctx, 750*time.Millisecond); err != nil {
 		return false, err
 	}
-	settled := panel.visibleScreen(ctx)
+	settledScreen := panel.visibleScreen(ctx)
 	if ok, err := panel.turnStarted(ctx, before); ok || err != nil {
 		return false, err
 	}
-	draft, found := composerDraft(screen, panel.Provider)
-	again, stable := composerDraft(settled, panel.Provider)
-	if !found || !stable || draft != again {
+	initialDraft, initialFound := composerDraft(initialScreen, panel.Provider)
+	settledDraft, settledFound := composerDraft(settledScreen, panel.Provider)
+	if !initialFound || !settledFound || initialDraft != settledDraft {
 		return false, errDelivery
 	}
-	if sameDraft(draft, text) && screen != untouched {
+	if matchesWrappedPrompt(initialDraft, text) && initialScreen != screenBeforeSend {
 		return false, panel.submitDraft(ctx, before)
 	}
-	screenUnchanged := untouched == screen && screen == settled
-	mentionsAssignment := strings.Contains(screen, strings.TrimSuffix(panel.PendingResult, ".json"))
-	if !placeholderOnly(draft) || !screenUnchanged || mentionsAssignment {
+	screenUnchanged := screenBeforeSend == initialScreen && initialScreen == settledScreen
+	mentionsAssignment := strings.Contains(initialScreen, strings.TrimSuffix(panel.PendingResult, ".json"))
+	if !placeholderOnly(initialDraft) || !screenUnchanged || mentionsAssignment {
 		return false, errDelivery
 	}
 	fmt.Println("  ↻ retrying unchanged input for", panel.AgentName)
@@ -215,13 +212,12 @@ func (panel *Panel) recoverStall(ctx context.Context, before HerdrAgent, text, u
 func (panel *Panel) deliver(ctx context.Context, before HerdrAgent, text string) error {
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	untouched := panel.visibleScreen(ctx)
+	screenBeforeSend := panel.visibleScreen(ctx)
 	err := panel.sendPrompt(ctx, text)
 	if !errors.Is(err, errDelivery) {
 		return err
 	}
 	switch {
-	// Herdr rejects agent_not_ready before writing any bytes.
 	case herdrFailed(err, herdrAgentNotReady):
 		if err = sleep(ctx, 350*time.Millisecond); err != nil {
 			return err
@@ -230,7 +226,7 @@ func (panel *Panel) deliver(ctx context.Context, before HerdrAgent, text string)
 			return err
 		}
 	case herdrFailed(err, herdrPromptStalled):
-		if resend, err := panel.recoverStall(ctx, before, text, untouched); !resend {
+		if resend, err := panel.recoverStall(ctx, before, text, screenBeforeSend); !resend {
 			return err
 		}
 	default:

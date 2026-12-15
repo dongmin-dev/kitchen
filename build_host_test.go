@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-// Exercise the real SSH payload without a network connection. Use a fresh
-// environment for the builder so an accidentally local command cannot pass.
 func fakeBuilder(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -38,14 +36,20 @@ func TestWorktreeBuildAndFailure(t *testing.T) {
 	fixture(t, "")
 	builder := fakeBuilder(t)
 	t.Setenv("KITCHEN_BUILD_HOST", "fixture")
-	before := gitOutput(t, "rev-parse", "HEAD")
+	parentCommit := gitOutput(t, "rev-parse", "HEAD")
+	must(t, os.WriteFile("deleted", []byte("before deletion"), 0600))
+	gitOutput(t, "add", "deleted")
+	gitOutput(t, "commit", "-m", "track file")
+	must(t, os.Remove("deleted"))
+	gitOutput(t, "remote", "add", "origin", "example.invalid/repo")
+	originalHead := gitOutput(t, "rev-parse", "HEAD")
 	must(t, os.WriteFile(".gitignore", []byte("ignored\n"), 0600))
 	must(t, os.WriteFile("ignored", []byte("not sent"), 0600))
 	must(t, os.WriteFile("new 'script", []byte("#!/bin/sh\necho added\n"), 0700))
 	must(t, os.Symlink("README", "link"))
 	gitOutput(t, "add", "README")
 	must(t, os.WriteFile("README", []byte("latest"), 0600))
-	index := gitOutput(t, "write-tree")
+	originalIndex := gitOutput(t, "write-tree")
 	if err := buildCLI(t.Context(), []string{"--", "true"}); err == nil {
 		t.Fatal("unexpected dirty default")
 	}
@@ -53,19 +57,24 @@ func TestWorktreeBuildAndFailure(t *testing.T) {
 test "$BUILDER" = fixture
 test "$(git rev-parse HEAD)" = "$1"
 test "$(git show HEAD:README)" = base
+test "$(git show HEAD:deleted)" = "before deletion"
+test ! -e deleted
+test "$(git rev-list --count HEAD)" = 1
+if git cat-file -e "$3" 2>/dev/null; then exit 1; fi
+git diff --cached --exit-code
 test "$(cat link)" = latest
 test "$("./new 'script")" = added
 test ! -e ignored
 test -z "$(git remote)"
 echo "$2" > "product file"
 `
-	must(t, buildCLI(t.Context(), []string{"--worktree", "--out", "product file", "--", "sh", "-c", command, "job", before, "a 'quoted' & value"}))
+	must(t, buildCLI(t.Context(), []string{"--worktree", "--out", "product file", "--", "sh", "-c", command, "job", originalHead, "a 'quoted' & value", parentCommit}))
 	files, err := filepath.Glob(filepath.Join(stateDir(), "artifacts", "*", "product file"))
 	must(t, err)
 	if len(files) != 1 || read(t, files[0]) != "a 'quoted' & value\n" {
 		t.Fatal(files)
 	}
-	if gitOutput(t, "write-tree") != index || gitOutput(t, "rev-parse", "HEAD") != before || read(t, "README") != "latest" {
+	if gitOutput(t, "write-tree") != originalIndex || gitOutput(t, "rev-parse", "HEAD") != originalHead || read(t, "README") != "latest" {
 		t.Fatal("source mutated")
 	}
 	must(t, os.WriteFile(filepath.Join(builder, "offline"), nil, 0600))
@@ -86,7 +95,7 @@ echo "$2" > "product file"
 	}
 }
 
-func TestTestCommandOnBuilder(t *testing.T) {
+func TestRequiredCommandUsesAssignedBuilder(t *testing.T) {
 	project := projectFixture(t, "project-chain", false)
 	builder := fakeBuilder(t)
 	plan := projectPlan()
@@ -113,10 +122,10 @@ echo "$BUILDER:$(git rev-parse HEAD)"
 	if !strings.Contains(read(t, log), "fixture:"+target.Base) {
 		t.Fatal(read(t, log))
 	}
-	ws, err := run.buildWorkspace(t.Context(), group)
+	workspace, err := run.buildWorkspace(t.Context(), group)
 	must(t, err)
 	var stream bytes.Buffer
-	job := buildJob{dir: group, host: "fixture", workspace: &ws, args: []string{"sh", "-ec", `test ! -e .git; cat 'two words/README'`}, stdout: &stream, stderr: &stream}
+	job := buildJob{dir: group, host: "fixture", workspace: &workspace, args: []string{"sh", "-ec", `test ! -e .git; cat 'two words/README'`}, stdout: &stream, stderr: &stream}
 	must(t, job.run(t.Context()))
 	if stream.String() != "two words" {
 		t.Fatal(stream.String())
@@ -124,11 +133,18 @@ echo "$BUILDER:$(git rev-parse HEAD)"
 	if _, err := run.buildWorkspace(t.Context(), project.Root); err == nil {
 		t.Fatal("accepted working copies")
 	}
-	run.Config.TestCommand = "echo report >&2;exit 27"
+	t.Setenv("BUILD_TOKEN", "private-environment-value")
+	run.Config.TestCommand = "echo report $BUILD_TOKEN >&2;exit 27"
 	log, err = target.runTestCommand(t.Context(), dir)
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 27 || !strings.Contains(read(t, log), "report") {
+	if !errors.As(err, &exit) || exit.ExitCode() != 27 || !strings.Contains(read(t, log), "report private-environment-value") {
 		t.Fatal(err, read(t, log))
+	}
+	records := read(t, run.path("builds.jsonl"))
+	for _, private := range []string{"echo report", "BUILD_TOKEN", "private-environment-value"} {
+		if strings.Contains(records, private) {
+			t.Fatal("build metadata includes command or output")
+		}
 	}
 	must(t, os.WriteFile(filepath.Join(builder, "offline"), nil, 0600))
 	run.Config.TestCommand = "true"
@@ -142,7 +158,7 @@ echo "$BUILDER:$(git rev-parse HEAD)"
 
 func TestBuilderWaitIsCancellable(t *testing.T) {
 	fixture(t, "")
-	b := fakeBuilder(t)
+	builder := fakeBuilder(t)
 	must(t, os.MkdirAll(stateDir(), 0700))
 	lock, err := acquireLock(t.Context(), "builder-fixture")
 	must(t, err)
@@ -152,7 +168,20 @@ func TestBuilderWaitIsCancellable(t *testing.T) {
 	if err = buildCLI(ctx, []string{"--host", "fixture", "--worktree", "--", "true"}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
-	if _, err = os.Stat(filepath.Join(b, "calls")); !os.IsNotExist(err) {
+	if _, err = os.Stat(filepath.Join(builder, "calls")); !os.IsNotExist(err) {
 		t.Fatal("ran without lock")
+	}
+}
+
+func TestBuildStreamsShareOneWriter(t *testing.T) {
+	ctx := t.Context()
+	var output bytes.Buffer
+	job := buildJob{stdout: &output, stderr: &output}
+	source := newProcess(ctx, ".", "sh", "-c", "echo source >&2; echo payload")
+	builder := newProcess(ctx, ".", "sh", "-c", "cat; echo builder >&2")
+	builder.Stdout, builder.Stderr = job.stdout, job.stderr
+	must(t, job.streamBuild(ctx, source, builder))
+	if output.String() != "payload\nbuilder\nsource\n" {
+		t.Fatal(output.String())
 	}
 }

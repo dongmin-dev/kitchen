@@ -114,12 +114,11 @@ func (server *CodexAppServer) threadsIn(checkouts []string) ([]CodexThread, erro
 }
 
 func (run *Run) recordedCheckouts(panel Panel) []string {
-	checkouts := []string{panel.Dir}
-	// On macOS the CLI can store /private/var for a /var checkout.
-	if physical, err := filepath.EvalSymlinks(run.dir); err == nil && physical != run.dir {
-		checkouts = append(checkouts, physical+strings.TrimPrefix(panel.Dir, run.dir))
+	checkoutPaths := []string{panel.Dir}
+	if physicalRunDir, err := filepath.EvalSymlinks(run.dir); err == nil && physicalRunDir != run.dir {
+		checkoutPaths = append(checkoutPaths, physicalRunDir+strings.TrimPrefix(panel.Dir, run.dir))
 	}
-	return checkouts
+	return checkoutPaths
 }
 
 func (run *Run) retiredThread(ctx context.Context, panel Panel) (id string, found bool, err error) {

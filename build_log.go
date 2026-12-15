@@ -9,25 +9,31 @@ import (
 	"time"
 )
 
-// Log routing evidence, never user-supplied command lines, output or environment.
 type buildRecord struct {
-	Started time.Time `json:"started"`
-	Host    string    `json:"host"`
-	Kind    string    `json:"kind"`
-	Scope   string    `json:"scope"`
-	Elapsed int64     `json:"elapsed_ms"`
-	Success bool      `json:"success"`
+	Started       time.Time `json:"started"`
+	Host          string    `json:"host"`
+	Kind          string    `json:"kind"`
+	Scope         string    `json:"scope"`
+	ElapsedMillis int64     `json:"elapsed_ms"`
+	Success       bool      `json:"success"`
 }
 
-func (run *Run) recordBuild(start time.Time, kind, scope string, err error) {
-	record := buildRecord{Started: start, Host: buildHostLabel(run.Config.BuildHost), Kind: kind, Scope: scope, Elapsed: time.Since(start).Milliseconds(), Success: err == nil}
-	f, e := os.OpenFile(run.path("builds.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0600)
-	if e == nil {
-		defer f.Close()
-		e = json.NewEncoder(f).Encode(record)
+func (run *Run) recordBuild(start time.Time, kind, scope string, success bool) {
+	record := buildRecord{
+		Started:       start,
+		Host:          buildHostLabel(run.Config.BuildHost),
+		Kind:          kind,
+		Scope:         scope,
+		ElapsedMillis: time.Since(start).Milliseconds(),
+		Success:       success,
 	}
-	if e != nil {
-		fmt.Fprintln(os.Stderr, "Kitchen could not record build:", e)
+	file, writeErr := os.OpenFile(run.path("builds.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0600)
+	if writeErr == nil {
+		defer file.Close()
+		writeErr = json.NewEncoder(file).Encode(record)
+	}
+	if writeErr != nil {
+		fmt.Fprintln(os.Stderr, "Kitchen could not record build:", writeErr)
 	}
 }
 
@@ -38,21 +44,21 @@ func (run *Run) printBuilds() {
 		return
 	}
 	defer file.Close()
-	n, failed := 0, 0
+	total, failed := 0, 0
 	var last buildRecord
-	s := bufio.NewScanner(file)
-	for s.Scan() {
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
 		var record buildRecord
-		if json.Unmarshal(s.Bytes(), &record) != nil {
+		if json.Unmarshal(scanner.Bytes(), &record) != nil {
 			continue
 		}
-		n++
+		total++
 		if !record.Success {
 			failed++
 		}
 		last = record
 	}
-	if n != 0 {
-		fmt.Printf("  %d build commands, %d failed · last %s on %s (%s) · %s\n", n, failed, last.Kind, last.Host, time.Duration(last.Elapsed)*time.Millisecond, file.Name())
+	if total != 0 {
+		fmt.Printf("  %d build commands, %d failed · last %s on %s (%s) · %s\n", total, failed, last.Kind, last.Host, time.Duration(last.ElapsedMillis)*time.Millisecond, file.Name())
 	}
 }

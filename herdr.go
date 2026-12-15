@@ -280,14 +280,13 @@ func (run *Run) agentFlags(provider Provider, effort string) ([]string, error) {
 	return nil, errors.New("invalid agent provider")
 }
 
-func handoffInstructions(schema, result string) string {
-	// The TUI's final screen and the ready state alone cannot prove completion.
+func handoffInstructions(schema, resultPath string) string {
 	return fmt.Sprintf(`
 
 Keep this interactive session updated with short progress messages. When finished, write exactly one JSON object matching this schema to the absolute path below. This external Kitchen handoff is required even for read-only roles. Write it as the last action, then give a brief visible summary and wait. Do not type commands in other panes.
 Schema: %s
 Result file: %s
-`, schema, result)
+`, schema, resultPath)
 }
 
 func (run *Run) claimPanel(ctx context.Context, assignment Assignment, key, stem string, session Panel) (panel Panel, reused bool, err error) {

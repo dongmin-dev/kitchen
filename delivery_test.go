@@ -90,8 +90,19 @@ func TestComposer(t *testing.T) {
 }
 
 func TestWrappedDraft(t *testing.T) {
-	want := "Kitchen · worker-1. Read the assignment in \"/Users/example/file name.md\""
-	if !sameDraft("Kitchen · worker-1. Read the assignment in \"/Users/\nexample/fi\nle name.md\"", want) || sameDraft(strings.Replace(want, "file name", "filename", 1), want) || sameDraft(want+" x", want) {
-		t.Fatal("draft matching lost significant text")
+	prompt := "Kitchen · worker-1. Read the assignment in \"/Users/example/file name.md\""
+	for _, draft := range []string{
+		prompt,
+		strings.Replace(prompt, "file name", "file\nname", 1),
+		strings.Replace(prompt, "example/file", "example/fi\nle", 1),
+	} {
+		if !matchesWrappedPrompt(draft, prompt) {
+			t.Errorf("rejected wrapped draft %q", draft)
+		}
+	}
+	for _, draft := range []string{strings.Replace(prompt, "file name", "filename", 1), prompt + " x", "Kitchen"} {
+		if matchesWrappedPrompt(draft, prompt) {
+			t.Errorf("accepted a different draft %q", draft)
+		}
 	}
 }

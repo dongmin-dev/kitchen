@@ -8,7 +8,7 @@ import (
 func TestStoredRecordsKeepTheirShape(t *testing.T) {
 	records := map[string]any{
 		"run": &Run{}, "panel": &Panel{}, "decisions": &[]Decision{}, "figma": &Design{},
-		"simulator": &Device{}, "session": &ChefSession{}, "request": &Request{}, "checks": &[]Report{},
+		"build": &buildRecord{}, "simulator": &Device{}, "session": &ChefSession{}, "request": &Request{}, "checks": &[]Report{},
 	}
 	for name, record := range records {
 		stored := read(t, filepath.Join("testdata", "stored", name+".json"))

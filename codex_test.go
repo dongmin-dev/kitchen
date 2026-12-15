@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -152,5 +153,18 @@ func TestCodexThreadSelection(t *testing.T) {
 	thread.ID = "session-name"
 	if thread.startedIn(panel, []string{dir}) {
 		t.Fatal("unsafe fallback without UUID")
+	}
+}
+
+func TestCodexCheckoutMatchesLogicalAndPhysicalPaths(t *testing.T) {
+	physicalDir, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
+	run := Run{dir: filepath.Join(t.TempDir(), "alias")}
+	must(t, os.Symlink(physicalDir, run.dir))
+	panel := Panel{Dir: run.path("trees/worker-1")}
+	paths := run.recordedCheckouts(panel)
+	physicalCheckout := filepath.Join(physicalDir, "trees/worker-1")
+	if !slices.Equal(paths, []string{panel.Dir, physicalCheckout}) {
+		t.Fatal(paths)
 	}
 }

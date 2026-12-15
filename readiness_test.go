@@ -135,14 +135,14 @@ func TestBuildArchive(t *testing.T) {
 	run, err := dispatchTestRun(t, "--local")
 	must(t, err)
 	dest := t.TempDir()
-	job := buildJob{dir: run.Dir, args: []string{"sh", "-c", "cp README \"$1\"", "sh", "a 'file"}, out: "a 'file", dest: dest, stderr: os.Stderr}
+	job := buildJob{dir: run.Dir, args: []string{"sh", "-c", "cp README \"$1\"", "sh", "a 'file"}, artifactPath: "a 'file", destinationDir: dest, stderr: os.Stderr}
 	must(t, job.run(t.Context()))
 	if read(t, filepath.Join(dest, "a 'file")) != "base" {
 		t.Fatal("not the committed version")
 	}
 	for _, bad := range []string{"../outside", "/tmp/test", "-T", "."} {
 		job.args = []string{"true"}
-		job.out = bad
+		job.artifactPath = bad
 		if job.run(t.Context()) == nil {
 			t.Fatal(bad)
 		}
@@ -266,5 +266,32 @@ esac`,
 	}
 	if len(builds) != 2 || builds[0] != builds[1] || !strings.HasPrefix(builds[0], tools+"/Library/Caches/Kitchen/") {
 		t.Fatal(builds)
+	}
+}
+
+func TestCloseDeviceSessionAfterSimulatorDisappears(t *testing.T) {
+	fixture(t, "")
+	home := os.Getenv("HOME")
+	run := Run{ID: "fixture", dir: t.TempDir(), Repository: Repository{Dir: home}}
+	device := Device{Name: "Kitchen-fixture", UDID: "owned"}
+	must(t, saveJSON(run.path("simulator.json"), device))
+	must(t, os.MkdirAll(filepath.Join(home, ".agent-device", "sessions", run.ID), 0700))
+	must(t, os.WriteFile(filepath.Join(home, "xcrun"), []byte(`#!/bin/sh
+set -eu
+test "$*" = "simctl list devices --json"
+echo '{"devices":{}}'
+`), 0700))
+	must(t, os.WriteFile(filepath.Join(home, "agent-device"), []byte(`#!/bin/sh
+set -eu
+if [ "$*" = "session list" ]; then
+  echo '{"sessions":[{"Name":"fixture","device_udid":"other"},{"Name":"other","device_udid":"owned"},{"Name":"fixture","device_udid":"owned"}]}'
+else
+  echo "$*" >> "$TRACE"
+fi
+`), 0700))
+	must(t, run.removeSimulator(t.Context()))
+	must(t, run.removeSimulator(t.Context()))
+	if closed := read(t, os.Getenv("TRACE")); closed != "close --session fixture --udid owned\n" {
+		t.Fatal(closed)
 	}
 }

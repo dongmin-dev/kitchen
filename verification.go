@@ -123,27 +123,26 @@ func (target Target) compareWithFigma(ctx context.Context, reports []Report) (re
 
 type Device struct{ Name, UDID string }
 
-// The daemon can outlive a simulator.
 func (run *Run) closeDeviceSession(ctx context.Context, device Device) error {
 	home, _ := os.UserHomeDir()
 	if _, err := os.Stat(filepath.Join(home, ".agent-device", "sessions", run.ID)); os.IsNotExist(err) {
 		return nil
 	}
-	raw, err := runCommand(ctx, run.Dir, "agent-device", "session", "list")
+	sessionsJSON, err := runCommand(ctx, run.Dir, "agent-device", "session", "list")
 	if err != nil {
 		return err
 	}
-	var result struct {
+	var sessionList struct {
 		Sessions []struct {
 			Name string
-			UUID string `json:"device_udid"`
+			UDID string `json:"device_udid"`
 		}
 	}
-	if err = json.Unmarshal([]byte(raw), &result); err != nil {
+	if err = json.Unmarshal([]byte(sessionsJSON), &sessionList); err != nil {
 		return err
 	}
-	for _, session := range result.Sessions {
-		if session.Name == run.ID && session.UUID == device.UDID {
+	for _, session := range sessionList.Sessions {
+		if session.Name == run.ID && session.UDID == device.UDID {
 			_, err = runCommand(ctx, run.Dir, "agent-device", "close", "--session", run.ID, "--udid", device.UDID)
 			return err
 		}
@@ -165,20 +164,20 @@ func (run *Run) removeSimulator(ctx context.Context) error {
 		return errors.New("invalid simulator record")
 	}
 	sessionErr := run.closeDeviceSession(ctx, device)
-	raw, err := runCommand(ctx, run.Dir, "xcrun", "simctl", "list", "devices", "--json")
+	devicesJSON, err := runCommand(ctx, run.Dir, "xcrun", "simctl", "list", "devices", "--json")
 	if err != nil {
 		return err
 	}
-	var list struct{ Devices map[string][]Device }
-	if err = json.Unmarshal([]byte(raw), &list); err != nil || list.Devices == nil {
+	var simulatorList struct{ Devices map[string][]Device }
+	if err = json.Unmarshal([]byte(devicesJSON), &simulatorList); err != nil || simulatorList.Devices == nil {
 		return errors.New("cannot verify simulator ownership")
 	}
-	for _, devices := range list.Devices {
-		for _, item := range devices {
-			if item.UDID != device.UDID {
+	for _, devices := range simulatorList.Devices {
+		for _, simulator := range devices {
+			if simulator.UDID != device.UDID {
 				continue
 			}
-			if item.Name != device.Name {
+			if simulator.Name != device.Name {
 				return errors.New("refusing to remove a renamed device")
 			}
 			_, _ = runCommand(ctx, run.Dir, "xcrun", "simctl", "shutdown", device.UDID)

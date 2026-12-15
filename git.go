@@ -92,18 +92,16 @@ func remoteBase(ctx context.Context, repo string) (string, string, error) {
 	return refs.branch, sha, err
 }
 
-// Git can enumerate a sibling while its commondir is only partially
-// initialized.
 func (target Target) gitWorktree(ctx context.Context, args ...string) error {
-	common, err := git(ctx, target.Dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	commonDir, err := git(ctx, target.Dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return err
 	}
-	file, err := os.Open(common)
+	commonDirFile, err := os.Open(commonDir)
 	if err != nil {
 		return err
 	}
-	lock, err := waitForFlock(ctx, file, 25*time.Millisecond)
+	lock, err := waitForFlock(ctx, commonDirFile, 25*time.Millisecond)
 	if err != nil {
 		return err
 	}
@@ -402,16 +400,15 @@ func (target Target) publish(ctx context.Context, destination string) error {
 	return nil
 }
 func (target Target) pushRepository(ctx context.Context) (string, error) {
-	repo, err := git(ctx, target.Dir, "remote", "get-url", "--push", "origin")
+	pushURL, err := git(ctx, target.Dir, "remote", "get-url", "--push", "origin")
 	if err != nil {
 		return "", err
 	}
-	// Resolve the push target explicitly even when gh has a different default repo.
-	name, err := runCommand(ctx, target.Dir, "gh", "repo", "view", repo, "--json", "nameWithOwner", "--jq", ".nameWithOwner")
-	if err == nil && !strings.Contains(name, "/") {
+	nameWithOwner, err := runCommand(ctx, target.Dir, "gh", "repo", "view", pushURL, "--json", "nameWithOwner", "--jq", ".nameWithOwner")
+	if err == nil && !strings.Contains(nameWithOwner, "/") {
 		return "", errors.New("unknown GitHub repository")
 	}
-	return name, err
+	return nameWithOwner, err
 }
 
 func (run *Run) removeTrees(ctx context.Context, discard bool) error {

@@ -172,19 +172,19 @@ func (target Target) runTestCommand(ctx context.Context, dir string) (log string
 	}
 	defer file.Close()
 	start := time.Now()
-	defer func() { target.recordBuild(start, "--test", target.Name, err) }()
+	defer func() { target.recordBuild(start, "--test", target.Name, err == nil) }()
 	args := []string{"/bin/sh", "-c", target.Config.TestCommand}
 	if target.Config.BuildHost == "" {
 		cmd := newProcess(ctx, dir, args...)
 		cmd.Stdout, cmd.Stderr = file, file
 		return file.Name(), cmd.Run()
 	}
-	ws, err := target.buildWorkspace(ctx, dir)
+	workspace, err := target.buildWorkspace(ctx, dir)
 	if err != nil {
 		return "", err
 	}
 	fmt.Fprintln(file, "Kitchen test host:", target.Config.BuildHost)
-	job := buildJob{dir: dir, host: target.Config.BuildHost, workspace: &ws, args: args, stdout: file, stderr: file}
+	job := buildJob{dir: dir, host: target.Config.BuildHost, workspace: &workspace, args: args, stdout: file, stderr: file}
 	err = job.run(ctx)
 	if err != nil {
 		fmt.Fprintln(file, err)

@@ -1,11 +1,10 @@
 #!/bin/sh
-# Runs as one build, including fingerprinting and the final JS bundle.
 set -eu
 export CI=1
 root="${KITCHEN_DERIVED:-$HOME/Library/Caches/Kitchen/DerivedData}/$1"
-versions=$(set -e; xcodebuild -version; uname -m; node --version; npm --version; pod --version)
-tools=$(printf '%s' "$versions" | shasum -a 256 | cut -c1-64)
-derived="$root/$tools"
+toolchain_versions=$(set -e; xcodebuild -version; uname -m; node --version; npm --version; pod --version)
+toolchain_hash=$(printf '%s' "$toolchain_versions" | shasum -a 256 | cut -c1-64)
+derived="$root/$toolchain_hash"
 products="${KITCHEN_ARTIFACTS:-$PWD/.products}"
 mkdir -p "$derived"
 
@@ -13,21 +12,21 @@ npm ci --no-audit --no-fund --prefer-offline
 stage=$(mktemp -d "${TMPDIR:-/tmp}/expo.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 npx --yes @expo/fingerprint@0.22.0 fingerprint:generate --platform ios > "$stage/fingerprint.json"
-if ! key=$(node -e '
- const fp = JSON.parse(require("fs").readFileSync(0, "utf8"))
- if (typeof fp.hash !== "string" || !fp.hash.trim() || !Array.isArray(fp.sources) || !fp.sources.length)
+if ! fingerprint_hash=$(node -e '
+ const fingerprint = JSON.parse(require("fs").readFileSync(0, "utf8"))
+ if (typeof fingerprint.hash !== "string" || !fingerprint.hash.trim() || !Array.isArray(fingerprint.sources) || !fingerprint.sources.length)
    throw Error("empty or invalid Expo fingerprint, refusing to reuse native binaries")
- process.stdout.write(require("crypto").createHash("sha256").update(fp.hash).digest("hex"))
+ process.stdout.write(require("crypto").createHash("sha256").update(fingerprint.hash).digest("hex"))
 ' < "$stage/fingerprint.json"); then
   echo 'invalid Expo fingerprint' >&2
   exit 1
 fi
-case "$key" in ''|*[!0-9a-f]*) echo 'invalid Expo fingerprint' >&2; exit 1;; esac
-cache="$derived/native/$key"
-if [ -f "$cache/Kitchen.app/Info.plist" ]; then
-  echo "Expo native cache hit $key"
+case "$fingerprint_hash" in ''|*[!0-9a-f]*) echo 'invalid Expo fingerprint' >&2; exit 1;; esac
+native_cache="$derived/native/$fingerprint_hash"
+if [ -f "$native_cache/Kitchen.app/Info.plist" ]; then
+  echo "Expo native cache hit $fingerprint_hash"
 else
-  echo "Expo native build $key"
+  echo "Expo native build $fingerprint_hash"
   if [ ! -d ios ]; then
    ./node_modules/.bin/expo prebuild --platform ios --no-install
   fi
@@ -45,13 +44,13 @@ else
   [ "$#" -eq 1 ] && [ -d "$1" ] || { echo "Expected a single simulator product"; exit 1; }
   test -f "$1/Info.plist"
   mkdir -p "$derived/native"
-  temp=$(mktemp -d "$derived/native/.staging.XXXXXXXX")
-  trap 'rm -rf "$stage" "$temp"' EXIT
-  mv "$1" "$temp/Kitchen.app"
-  test ! -e "$cache"
-  mv "$temp" "$cache"
+  staged_cache=$(mktemp -d "$derived/native/.staging.XXXXXXXX")
+  trap 'rm -rf "$stage" "$staged_cache"' EXIT
+  mv "$1" "$staged_cache/Kitchen.app"
+  test ! -e "$native_cache"
+  mv "$staged_cache" "$native_cache"
 fi
 
-npx --yes @expo/repack-app@0.10.4 --platform ios --source-app "$cache/Kitchen.app" \
+npx --yes @expo/repack-app@0.10.4 --platform ios --source-app "$native_cache/Kitchen.app" \
   --js-bundle-only --embed-bundle-assets -o "$PWD/Kitchen.app" -w "$stage/repack" .
 test -f Kitchen.app/Info.plist

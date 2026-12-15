@@ -56,7 +56,7 @@ func (run *Run) confirmSharedDecisions(ctx context.Context) error {
 		if len(waiting) == 0 {
 			return nil
 		}
-		if err = run.enterPhase("confirming decisions"); err != nil {
+		if err = run.enterPhase(phaseConfirmingDecisions); err != nil {
 			return err
 		}
 		if waiting["designer"] && run.Plan.Design != "" {

@@ -120,14 +120,14 @@ func (run *Run) runChecks(ctx context.Context) []Report {
 		parallel(ctx, len(group), run.Config.MaxParallel, func(index int) { batch[index] = group[index].cachedCheck(ctx, group[index].Check) })
 		results = append(results, batch...)
 		for _, report := range batch {
-			if report.Status != "PASS" {
+			if report.Status != verdictPass {
 				return results
 			}
 		}
 		if i == 0 && len(run.Repositories) > 1 && ctx.Err() == nil {
 			combined := run.checkIntegration(ctx)
 			results = append(results, combined)
-			if combined.Status != "PASS" {
+			if combined.Status != verdictPass {
 				return results
 			}
 		}

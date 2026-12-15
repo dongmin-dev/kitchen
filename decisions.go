@@ -195,7 +195,7 @@ func answerQuestion(ctx context.Context, id, questionID, share string, input io.
 		if err != nil {
 			return err
 		}
-		if terminalPhase(fresh.Phase) || fresh.Phase == "queued" {
+		if fresh.Phase.controllerStopped() || fresh.Phase == phaseQueued {
 			return errors.New("controller is not active")
 		}
 		if file, err := run.lock(); err == nil {
@@ -293,7 +293,7 @@ const decisionInstructions = `
 For a consequential technical or architecture choice you cannot settle from the plan, return ASK in the assigned result file INSTEAD of a final result. In detail, give the question, affected contracts/worker roles, options, tradeoffs, and your recommendation. Keep changes uncommitted, stop this turn, and let Kitchen deliver Chef's decision in this pane with a fresh result path. Do not poll, start another agent, or ask the user. Do not repeat a resolved question. For a design ASK use url="" and frames=[]. Use BLOCKED for unavailable tools or permissions. Resolve routine details yourself.
 `
 
-func handoffResult(out any) (string, string) {
+func handoffResult(out any) (Verdict, string) {
 	switch result := out.(type) {
 	case *Report:
 		return result.Status, result.Detail
@@ -349,17 +349,17 @@ func (run *Run) runAgentBesideSiblings(ctx context.Context, dir, name, provider,
 			return nil, err
 		}
 		status, detail := handoffResult(out)
-		if status == "ASK" {
+		if status == verdictAsk {
 			if role == "" {
 				return nil, errors.New("a verification gate cannot be delegated to Chef")
 			}
 			if err = run.askChef(ctx, role, detail); err != nil {
-				session.State = "stopped"
+				session.State = panelStopped
 				return nil, errors.Join(err, saveJSON(session.path, session))
 			}
 			continue
 		}
-		if status != "PASS" || role == "" {
+		if status != verdictPass || role == "" {
 			return nil, nil
 		}
 		latest, err := run.chefAnswers(role)

@@ -95,7 +95,7 @@ func TestDisposableOutputs(t *testing.T) {
 			must(t, err)
 			run.Candidate = run.Base
 			report := run.target("").runCheck(t.Context(), Check{"tests", "codex", "Test this revision."})
-			if report.Status != strings.ToUpper(strings.TrimPrefix(mode, "outputs-")) {
+			if report.Status != Verdict(strings.ToUpper(strings.TrimPrefix(mode, "outputs-"))) {
 				t.Fatal(report)
 			}
 			if strings.TrimSpace(read(t, filepath.Join(report.Evidence, "results.log"))) != "diagnostic" {

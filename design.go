@@ -14,7 +14,7 @@ var frameIDPattern = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
 var figmaFilePattern = regexp.MustCompile(`https://(?:www\.)?figma\.com/(?:design|file)/([A-Za-z0-9_-]+)`)
 
 type Design struct {
-	Status string   `json:"status"`
+	Status Verdict   `json:"status"`
 	URL    string   `json:"url"`
 	Detail string   `json:"detail"`
 	Frames []string `json:"frames"`
@@ -48,7 +48,7 @@ func (run *Run) validateDesign(design Design) error {
 
 func (design Design) validate() error {
 	parsed, err := url.Parse(design.URL)
-	if err != nil || parsed.Scheme != "https" || parsed.User != nil || (parsed.Host != "www.figma.com" && parsed.Host != "figma.com") || (!strings.HasPrefix(parsed.Path, "/design/") && !strings.HasPrefix(parsed.Path, "/file/")) || design.fileKey() == "" || design.Status != "PASS" || len(design.Frames) == 0 || strings.TrimSpace(design.Detail) == "" {
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || (parsed.Host != "www.figma.com" && parsed.Host != "figma.com") || (!strings.HasPrefix(parsed.Path, "/design/") && !strings.HasPrefix(parsed.Path, "/file/")) || design.fileKey() == "" || design.Status != verdictPass || len(design.Frames) == 0 || strings.TrimSpace(design.Detail) == "" {
 		return errors.New("invalid Figma URL, frames or specification")
 	}
 	for _, frame := range design.Frames {
@@ -73,7 +73,7 @@ func (design Design) fileKey() string {
 
 func (run *Run) runDesignOnly(ctx context.Context) error {
 	if _, err := run.readDesign(); os.IsNotExist(err) {
-		if err = run.enterPhase("designing"); err != nil {
+		if err = run.enterPhase(phaseDesigning); err != nil {
 			return err
 		}
 		if err = run.requestDesign(ctx, false); err != nil {
@@ -136,7 +136,7 @@ Recheck the existing handoff against the shared decisions. Inspect the existing 
 }
 
 func (run *Run) saveDesign(ctx context.Context, dir, base string, previous, design Design, applied []string) error {
-	if design.Status != "PASS" {
+	if design.Status != verdictPass {
 		return fmt.Errorf("Figma %s: %s", design.Status, design.Detail)
 	}
 	if run.Plan.designOnly() {
@@ -166,7 +166,7 @@ type Completion struct {
 }
 
 func (run *Run) implementTasks(ctx context.Context) error {
-	if err := run.enterPhase("implementing"); err != nil {
+	if err := run.enterPhase(phaseImplementing); err != nil {
 		return err
 	}
 	run.workerSlots = make(chan struct{}, run.Config.MaxParallel)
@@ -255,7 +255,7 @@ func (run *Run) implementTasks(ctx context.Context) error {
 			return errors.New("dependency incomplete")
 		}
 	}
-	if err := run.enterPhase("integrating"); err != nil {
+	if err := run.enterPhase(phaseIntegrating); err != nil {
 		return err
 	}
 	return run.integrate(ctx)

@@ -58,6 +58,30 @@ type Config struct {
 	TestCommand    string `json:"Test"`
 	RequiredUI     string `json:"UI"`
 }
+type Phase string
+
+const (
+	phaseQueued              Phase = "queued"
+	phaseDesigning           Phase = "designing"
+	phaseImplementing        Phase = "implementing"
+	phaseIntegrating         Phase = "integrating"
+	phaseConfirmingDecisions Phase = "confirming decisions"
+	phaseUpdatingBase        Phase = "updating base"
+	phasePublishing          Phase = "publishing"
+	phaseDone                Phase = "done"
+	phaseCleaned             Phase = "cleaned"
+	phaseBlocked             Phase = "blocked"
+	phaseInterrupted         Phase = "interrupted"
+)
+
+func phaseChecking(round int) Phase { return Phase(fmt.Sprintf("checking #%d", round)) }
+func phaseFixing(round int) Phase   { return Phase(fmt.Sprintf("fixing #%d", round)) }
+
+func (phase Phase) finished() bool { return phase == phaseDone || phase == phaseCleaned }
+func (phase Phase) controllerStopped() bool {
+	return phase.finished() || phase == phaseBlocked || phase == phaseInterrupted
+}
+
 type Run struct {
 	Repository
 	Repositories   []Repository `json:",omitempty"`
@@ -71,7 +95,7 @@ type Run struct {
 	Round          int
 	BaseUpdates    int `json:"Refreshes"`
 	Reports        []Report
-	Phase          string
+	Phase          Phase
 	Problem        string
 	Updated        time.Time
 	dir            string
@@ -113,7 +137,7 @@ func saveJSON(path string, value any) error {
 	}
 	return os.Rename(file.Name(), path)
 }
-func (run *Run) enterPhase(phase string) error {
+func (run *Run) enterPhase(phase Phase) error {
 	run.Phase = phase
 	run.Updated = time.Now()
 	if err := saveJSON(run.path("run.json"), run); err != nil {
@@ -214,7 +238,7 @@ func (run *Run) printRepositories() {
 			}
 			fmt.Println(target.label() + state)
 		}
-		if target.Saved != "" && run.Phase != "done" && run.Phase != "cleaned" {
+		if target.Saved != "" && run.Phase != phaseDone && run.Phase != phaseCleaned {
 			fmt.Println(target.label()+"recovery:", run.recoveryBranch(), target.Saved)
 		}
 		if target.PR != "" {
@@ -258,7 +282,7 @@ func listRuns() error {
 			fmt.Fprintln(os.Stderr, err)
 			continue
 		}
-		if run.Phase == "cleaned" {
+		if run.Phase == phaseCleaned {
 			continue
 		}
 		fmt.Printf("%-25s %-18.18s %-21.21s %.60s\n", run.ID, filepath.Base(run.Dir), run.Phase, strings.Join(strings.Fields(run.Goal), " "))
@@ -385,7 +409,7 @@ func (project Project) createRun(ctx context.Context, config Config, request Req
 	if err = os.Mkdir(run.dir, 0700); err != nil {
 		return nil, err
 	}
-	return run, run.enterPhase("queued")
+	return run, run.enterPhase(phaseQueued)
 }
 func within(dir, path string) bool {
 	relative, err := filepath.Rel(dir, path)
@@ -397,14 +421,14 @@ func launchController(run *Run) error {
 		return err
 	}
 	fresh, err := loadRun(run.ID)
-	if err == nil && fresh.Phase != "done" && fresh.Phase != "cleaned" && fresh.Phase != "queued" {
-		err = fresh.enterPhase("queued")
+	if err == nil && fresh.Phase != phaseDone && fresh.Phase != phaseCleaned && fresh.Phase != phaseQueued {
+		err = fresh.enterPhase(phaseQueued)
 	}
 	lock.Close()
 	if err != nil {
 		return err
 	}
-	if fresh.Phase == "done" || fresh.Phase == "cleaned" {
+	if fresh.Phase == phaseDone || fresh.Phase == phaseCleaned {
 		return printStatus(run.ID)
 	}
 	executable, err := os.Executable()
@@ -465,7 +489,7 @@ func runController(ctx context.Context, run *Run) error {
 		return err
 	}
 	run.RetryMissing = retry
-	if run.Phase == "done" || run.Phase == "cleaned" {
+	if run.Phase == phaseDone || run.Phase == phaseCleaned {
 		return printStatus(run.ID)
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -474,9 +498,9 @@ func runController(ctx context.Context, run *Run) error {
 	run.Problem = ""
 	if err = run.execute(ctx); err != nil {
 		run.Problem = err.Error()
-		phase := "blocked"
+		phase := phaseBlocked
 		if ctx.Err() != nil {
-			phase = "interrupted"
+			phase = phaseInterrupted
 		}
 		if phaseErr := run.enterPhase(phase); phaseErr != nil {
 			return errors.Join(err, phaseErr)
@@ -484,7 +508,7 @@ func runController(ctx context.Context, run *Run) error {
 		return fmt.Errorf("%w\nDetails: %s\nResume: kitchen resume %s", err, run.dir, run.ID)
 	}
 	_ = os.Remove(run.path("stop"))
-	if err = run.enterPhase("done"); err != nil {
+	if err = run.enterPhase(phaseDone); err != nil {
 		return err
 	}
 	return printStatus(run.ID)

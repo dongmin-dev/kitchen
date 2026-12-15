@@ -142,8 +142,7 @@ func waitForResult(ctx context.Context, id string, limit time.Duration) error {
 				return printStatus(id)
 			}
 		}
-		switch run.Phase {
-		case "blocked", "done", "interrupted", "cleaned":
+		if run.Phase.controllerStopped() {
 			return printStatus(id)
 		}
 		if time.Now().After(deadline) {
@@ -183,7 +182,7 @@ func clarify(id string, input io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if run.Phase != "blocked" && run.Phase != "interrupted" {
+	if run.Phase != phaseBlocked && run.Phase != phaseInterrupted {
 		return errors.New("only blocked or interrupted runs can take a clarification")
 	}
 	if run.Releasing {

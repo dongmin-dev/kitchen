@@ -39,11 +39,29 @@ type Plan struct {
 	IOS        string    `json:"ios"`
 	Mac        string    `json:"macos"`
 }
+type Provider string
+
+const (
+	claude Provider = "claude"
+	codex  Provider = "codex"
+)
+
+type Verdict string
+
+const (
+	verdictPass    Verdict = "PASS"
+	verdictFail    Verdict = "FAIL"
+	verdictBlocked Verdict = "BLOCKED"
+	verdictError   Verdict = "ERROR"
+	verdictSkipped Verdict = "SKIPPED"
+	verdictAsk     Verdict = "ASK"
+)
+
 type Report struct {
 	Repo     string `json:"repo,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Evidence string `json:"evidence,omitempty"`
-	Status   string `json:"status"`
+	Status   Verdict `json:"status"`
 	Detail   string `json:"detail"`
 }
 
@@ -176,7 +194,7 @@ Implement the assignment now, including tests. Leave changes uncommitted in this
 	if err != nil {
 		return nil, err
 	}
-	if report.Status != "PASS" || strings.TrimSpace(report.Detail) == "" {
+	if report.Status != verdictPass || strings.TrimSpace(report.Detail) == "" {
 		return nil, fmt.Errorf("%s: %s %s", name, report.Status, report.Detail)
 	}
 	return applied, nil

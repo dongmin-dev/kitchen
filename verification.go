@@ -21,17 +21,17 @@ func (target Target) cachedCheck(ctx context.Context, check Check) Report {
 	}
 	directions, err := target.chefAnswers("")
 	if err != nil {
-		return Report{Repo: target.Name, Name: check.name, Status: "ERROR", Detail: err.Error()}
+		return Report{Repo: target.Name, Name: check.name, Status: verdictError, Detail: err.Error()}
 	}
 	key := sha256.Sum256([]byte(toJSON([]any{version, directions, target.Name, target.Base, target.Candidate, target.candidateHeads(), target.Plan, target.Clarifications, target.Config, target.Goal, check.instructions, check.provider, check.name})))
 	path := target.path(fmt.Sprintf("pass-%x.json", key))
 	var report Report
-	if data, err := os.ReadFile(path); err == nil && decodeStrict(data, &report) == nil && report.Repo == target.Name && report.Name == check.name && report.Status == "PASS" && report.Detail != "" {
+	if data, err := os.ReadFile(path); err == nil && decodeStrict(data, &report) == nil && report.Repo == target.Name && report.Name == check.name && report.Status == verdictPass && report.Detail != "" {
 		fmt.Println("  ↻", target.label()+check.name, "already passed for", target.Candidate[:8])
 		return report
 	}
 	report = target.runCheck(ctx, check)
-	if report.Status == "PASS" {
+	if report.Status == verdictPass {
 		if err := saveJSON(path, report); err != nil {
 			fmt.Println("cache:", err)
 		}
@@ -66,7 +66,7 @@ func screenshots(dir string) []string {
 	return paths
 }
 func (target Target) compareWithFigma(ctx context.Context, reports []Report) (report Report) {
-	report.Status = "ERROR"
+	report.Status = verdictError
 	defer func() {
 		report.Name = "figma-review"
 		if report.Repo == "" {
@@ -77,8 +77,8 @@ func (target Target) compareWithFigma(ctx context.Context, reports []Report) (re
 	sources := map[string]string{}
 	for _, report := range reports {
 		if strings.HasPrefix(report.Name, "ui-") {
-			if report.Status != "PASS" {
-				return Report{Status: "BLOCKED", Detail: "UI evidence unavailable"}
+			if report.Status != verdictPass {
+				return Report{Status: verdictBlocked, Detail: "UI evidence unavailable"}
 			}
 			for _, file := range screenshots(report.Evidence) {
 				files = append(files, file)
@@ -87,7 +87,7 @@ func (target Target) compareWithFigma(ctx context.Context, reports []Report) (re
 		}
 	}
 	if len(files) == 0 {
-		return Report{Status: "BLOCKED", Detail: "no UI evidence to compare"}
+		return Report{Status: verdictBlocked, Detail: "no UI evidence to compare"}
 	}
 	dir, err := target.workerTree(ctx, "designer", target.Candidate)
 	if err != nil {
@@ -108,14 +108,14 @@ func (target Target) compareWithFigma(ctx context.Context, reports []Report) (re
 		return
 	}
 	if strings.TrimSpace(answer.Detail) == "" {
-		return Report{Status: "ERROR", Detail: "no comparison evidence"}
+		return Report{Status: verdictError, Detail: "no comparison evidence"}
 	}
 	if len(target.Repositories) == 1 {
 		answer.Repo = target.Name
 	}
-	if len(target.Repositories) > 1 && answer.Status == "FAIL" {
+	if len(target.Repositories) > 1 && answer.Status == verdictFail {
 		if target := target.target(answer.Repo); target.Repository == nil || target.journey().Repo == "" {
-			return Report{Status: "BLOCKED", Detail: "Missing or invalid UI repair repository. " + answer.Detail}
+			return Report{Status: verdictBlocked, Detail: "Missing or invalid UI repair repository. " + answer.Detail}
 		}
 	}
 	return target.projectVerdict(answer)

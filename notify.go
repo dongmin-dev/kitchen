@@ -83,7 +83,7 @@ func watchChef(ctx context.Context, stdout io.Writer, poll time.Duration) (bool,
 		if err != nil {
 			return false, err
 		}
-		terminal := terminalPhase(run.Phase)
+		terminal := run.Phase.controllerStopped()
 		if !terminal && time.Since(start) > 30*time.Second {
 			if lock, err := run.lock(); err == nil {
 				lock.Close()
@@ -138,11 +138,11 @@ func (run *Run) extendFixes(extra int) error {
 	if err != nil {
 		return err
 	}
-	if actual.Phase != "blocked" || actual.Problem != fixLimitReached || actual.Round < actual.Config.MaxFixes || actual.Config.MaxFixes+extra > 10 {
+	if actual.Phase != phaseBlocked || actual.Problem != fixLimitReached || actual.Round < actual.Config.MaxFixes || actual.Config.MaxFixes+extra > 10 {
 		return errors.New("extend only a run blocked at its fix limit, up to 10 total rounds")
 	}
 	actual.Config.MaxFixes += extra
-	return actual.enterPhase("blocked")
+	return actual.enterPhase(phaseBlocked)
 }
 
 func reserveChef(ctx context.Context, resumeID string) (func(), error) {
@@ -169,7 +169,7 @@ func reserveChef(ctx context.Context, resumeID string) (func(), error) {
 	if err == nil && id != resumeID {
 		var run *Run
 		run, err = loadRun(id)
-		if err == nil && !terminalPhase(run.Phase) {
+		if err == nil && !run.Phase.controllerStopped() {
 			err = fmt.Errorf("Chef already has run %s. Check its status or resume that ID before dispatching again", id)
 		}
 	}
@@ -178,8 +178,4 @@ func reserveChef(ctx context.Context, resumeID string) (func(), error) {
 		return nil, err
 	}
 	return unlock, nil
-}
-
-func terminalPhase(phase string) bool {
-	return phase == "done" || phase == "interrupted" || phase == "blocked" || phase == "cleaned"
 }

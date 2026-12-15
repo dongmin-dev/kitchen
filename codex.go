@@ -152,7 +152,7 @@ func (run *Run) retiredThread(ctx context.Context, panel Panel) (id string, foun
 }
 
 func (run *Run) deleteThread(ctx context.Context, panel Panel) error {
-	if !panel.DeletePending || panel.State != "closed" || panel.Provider != "codex" {
+	if !panel.DeletePending || panel.State != panelClosed || panel.Provider != "codex" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)

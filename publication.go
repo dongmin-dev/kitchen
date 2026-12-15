@@ -103,7 +103,7 @@ func (run *Run) publish(ctx context.Context) error {
 		}
 	}
 	run.Releasing = true
-	if err := run.enterPhase("publishing"); err != nil {
+	if err := run.enterPhase(phasePublishing); err != nil {
 		return err
 	}
 	for _, target := range run.targets() {

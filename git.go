@@ -289,7 +289,7 @@ func (target Target) updateBase(ctx context.Context) (bool, error) {
 		target.Candidate = sha
 		return true, nil
 	}
-	if err = target.enterPhase("updating base"); err != nil {
+	if err = target.enterPhase(phaseUpdatingBase); err != nil {
 		return false, err
 	}
 	dir, err := target.newTree(ctx, "refresh", target.Candidate)
@@ -411,8 +411,8 @@ func (run *Run) cleanup(ctx context.Context, discard, purge bool) error {
 	if err != nil {
 		return err
 	}
-	if run.Phase != "cleaned" {
-		interrupted := run.Phase != "done"
+	if run.Phase != phaseCleaned {
+		interrupted := run.Phase != phaseDone
 		if interrupted && !discard {
 			return errors.New("use clean --discard ID to abandon an inactive run, including uncommitted work")
 		}
@@ -444,7 +444,7 @@ func (run *Run) cleanup(ctx context.Context, discard, purge bool) error {
 				target.dropPins(ctx)
 			}
 		}
-		if err = run.enterPhase("cleaned"); err != nil {
+		if err = run.enterPhase(phaseCleaned); err != nil {
 			return err
 		}
 	}

@@ -32,10 +32,34 @@ type Panel struct {
 	AgentName     string `json:"Name"`
 	Workspace     string
 	PaneID        string `json:"Pane"`
-	State         string
+	State         PanelState
 	Dir           string
 	path          string
 }
+type PanelState string
+
+const (
+	panelStarting       PanelState = "starting"
+	panelSubmitting     PanelState = "submitting"
+	panelSent           PanelState = "sent"
+	panelWaitingForChef PanelState = "waiting-chef"
+	panelFinished       PanelState = "finished"
+	panelStopped        PanelState = "stopped"
+	panelClosed         PanelState = "closed"
+)
+
+type AgentStatus string
+
+const (
+	agentIdle    AgentStatus = "idle"
+	agentDone    AgentStatus = "done"
+	agentWorking AgentStatus = "working"
+	agentBlocked AgentStatus = "blocked"
+	agentUnknown AgentStatus = "unknown"
+)
+
+func (status AgentStatus) awaitsInput() bool { return status == agentIdle || status == agentDone }
+
 type PaneID struct {
 	ID string `json:"pane_id"`
 }
@@ -50,7 +74,7 @@ type HerdrAgent struct {
 	Dir              string                              `json:"cwd"`
 	Name             string                              `json:"name"`
 	PaneID           string                              `json:"pane_id"`
-	Status           string                              `json:"agent_status"`
+	Status           AgentStatus                              `json:"agent_status"`
 }
 type HerdrResponse struct {
 	Result struct {
@@ -160,14 +184,14 @@ func (panel *Panel) confirmIdentity(agent HerdrAgent) error {
 	}
 	return nil
 }
-func (panel *Panel) agentStatus(ctx context.Context) (string, error) {
+func (panel *Panel) agentStatus(ctx context.Context) (AgentStatus, error) {
 	agent, err := panel.herdrAgent(ctx)
 	return agent.Status, err
 }
 func (panel *Panel) interrupt() {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	if status, err := panel.agentStatus(ctx); err == nil && status == "working" {
+	if status, err := panel.agentStatus(ctx); err == nil && status == agentWorking {
 		_, _ = herdr(ctx, "agent", "send-keys", panel.AgentName, "esc")
 	}
 }
@@ -179,7 +203,7 @@ func panelRecords(run *Run, closed bool) []Panel {
 	var result []Panel
 	for _, path := range paths {
 		var panel Panel
-		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &panel) == nil && (panel.State == "closed") == closed {
+		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &panel) == nil && (panel.State == panelClosed) == closed {
 			panel.path = path
 			result = append(result, panel)
 		}
@@ -220,7 +244,7 @@ func sleep(ctx context.Context, duration time.Duration) error {
 
 const handoffGrace = 30 * time.Second
 
-func (panel *Panel) setState(state string) error {
+func (panel *Panel) setState(state PanelState) error {
 	if panel.State == state {
 		return nil
 	}
@@ -289,17 +313,17 @@ func (panel *Panel) startAgent(ctx context.Context, flags []string) error {
 func (panel *Panel) awaitHandoff(ctx context.Context, out any) error {
 	var idleSince time.Time
 	for {
-		state, err := panel.agentStatus(ctx)
+		status, err := panel.agentStatus(ctx)
 		if err != nil {
 			return err
 		}
-		if state == "blocked" {
+		if status == agentBlocked {
 			return errDialog
 		}
-		if err = panel.setState(state); err != nil {
+		if err = panel.setState(PanelState(status)); err != nil {
 			return err
 		}
-		if state != "idle" && state != "done" {
+		if !status.awaitsInput() {
 			idleSince = time.Time{}
 		} else {
 			data, err := os.ReadFile(panel.PendingResult)
@@ -348,7 +372,7 @@ func (run *Run) agentTurn(ctx context.Context, dir, name, provider, effort, prom
 	}
 	panel.Siblings = session.Siblings
 	panel.Decisions = session.Decisions
-	if err = panel.setState("starting"); err != nil {
+	if err = panel.setState(panelStarting); err != nil {
 		return err
 	}
 	fmt.Printf("  → %-18s %s · %s · %s\n", name, provider, panel.PaneID, panel.AgentName)
@@ -358,7 +382,7 @@ func (run *Run) agentTurn(ctx context.Context, dir, name, provider, effort, prom
 			if submitted && ctx.Err() != nil {
 				panel.interrupt()
 			}
-			_ = panel.setState("stopped")
+			_ = panel.setState(panelStopped)
 			err = fmt.Errorf("%s in %s (%s): %w", name, panel.PaneID, panel.AgentName, err)
 		}
 	}()
@@ -372,20 +396,20 @@ func (run *Run) agentTurn(ctx context.Context, dir, name, provider, effort, prom
 		return err
 	}
 	panel.PendingResult = result
-	panel.Recheck = run.Phase == "confirming decisions"
+	panel.Recheck = run.Phase == phaseConfirmingDecisions
 	if isWorker(name) {
 		if panel.BaseRevision, err = git(ctx, dir, "rev-parse", "HEAD"); err != nil {
 			return err
 		}
 	}
-	if err = panel.setState("submitting"); err != nil {
+	if err = panel.setState(panelSubmitting); err != nil {
 		return err
 	}
 	submitted = true
 	if err = panel.deliver(ctx, ready, assignmentPrompt(name, task)); err != nil {
 		return err
 	}
-	if err = panel.setState("sent"); err != nil {
+	if err = panel.setState(panelSent); err != nil {
 		return err
 	}
 	if err = panel.awaitHandoff(ctx, out); err != nil {
@@ -394,9 +418,9 @@ func (run *Run) agentTurn(ctx context.Context, dir, name, provider, effort, prom
 	panel.PendingResult = ""
 	*session = panel
 	if status, _ := handoffResult(out); status == "ASK" && strings.Contains(schema, `"ASK"`) {
-		return panel.setState("waiting-chef")
+		return panel.setState(panelWaitingForChef)
 	}
-	return panel.setState("finished")
+	return panel.setState(panelFinished)
 }
 
 func (run *Run) closePanels(ctx context.Context, discard bool) error {
@@ -415,7 +439,7 @@ func (run *Run) reusablePanel(ctx context.Context, role, dir string) (Panel, boo
 		if panel.PendingResult != "" || panel.Role != role || panel.Dir == "" || run.treeGroup(panel.Dir) == "" || (dir != "" && dir != panel.Dir) {
 			continue
 		}
-		if status, err := panel.agentStatus(ctx); err == nil && (status == "idle" || status == "done") {
+		if status, err := panel.agentStatus(ctx); err == nil && status.awaitsInput() {
 			return panel, true
 		}
 	}

@@ -28,8 +28,8 @@ func assignmentPrompt(role, task string) string {
 
 func (agent HerdrAgent) acceptsPrompt(fresh bool) bool {
 	// Herdr can recognize a fresh Codex composer before its first idle event.
-	return agent.InteractiveReady && !agent.LaunchPending && (agent.Status == "idle" || agent.Status == "done" ||
-		(fresh && agent.Provider == "codex" && agent.Status == "unknown"))
+	return agent.InteractiveReady && !agent.LaunchPending && (agent.Status.awaitsInput() ||
+		(fresh && agent.Provider == "codex" && agent.Status == agentUnknown))
 }
 
 func (panel *Panel) waitReady(ctx context.Context, fresh bool) (HerdrAgent, error) {
@@ -40,7 +40,7 @@ func (panel *Panel) waitReady(ctx context.Context, fresh bool) (HerdrAgent, erro
 		if err != nil {
 			return agent, err
 		}
-		if agent.Status == "blocked" {
+		if agent.Status == agentBlocked {
 			return agent, errDialog
 		}
 		if agent.acceptsPrompt(fresh) {
@@ -120,16 +120,16 @@ func (panel *Panel) turnStarted(ctx context.Context, before HerdrAgent) (bool, e
 	if err != nil {
 		return false, err
 	}
-	if agent.Status == "blocked" {
+	if agent.Status == agentBlocked {
 		return false, errDialog
 	}
-	if agent.Status == "working" || agent.CompletionSeq > before.CompletionSeq {
+	if agent.Status == agentWorking || agent.CompletionSeq > before.CompletionSeq {
 		return true, nil
 	}
 	if _, err := os.Stat(panel.PendingResult); !os.IsNotExist(err) {
 		return err == nil, err
 	}
-	if agent.StateChangeSeq != before.StateChangeSeq || !agent.acceptsPrompt(before.Status == "unknown") {
+	if agent.StateChangeSeq != before.StateChangeSeq || !agent.acceptsPrompt(before.Status == agentUnknown) {
 		return false, errDelivery
 	}
 	return false, nil
@@ -151,9 +151,9 @@ func (panel *Panel) sendPrompt(ctx context.Context, text string) error {
 		return err
 	}
 	switch agent.Status {
-	case "blocked":
+	case agentBlocked:
 		return errDialog
-	case "working":
+	case agentWorking:
 		return nil
 	}
 	return errDelivery

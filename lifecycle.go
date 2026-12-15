@@ -34,7 +34,7 @@ func (run *Run) closePanel(ctx context.Context, panel *Panel, discard bool) erro
 			return err
 		}
 	} else {
-		if state != "idle" && state != "done" && !(discard && state == "blocked") {
+		if !state.awaitsInput() && !(discard && state == agentBlocked) {
 			return fmt.Errorf("panel %s is %s, leaving it open", panel.PaneID, state)
 		}
 		if _, err = herdr(ctx, "pane", "close", panel.PaneID); err != nil {
@@ -44,13 +44,13 @@ func (run *Run) closePanel(ctx context.Context, panel *Panel, discard bool) erro
 	if run.layout.splittablePane == panel.PaneID {
 		run.layout.splittablePane = ""
 	}
-	panel.DeletePending = panel.Provider == "codex" && codexRolePattern.MatchString(panel.Role) && (err == nil || panel.State == "finished")
-	panel.State = "closed"
+	panel.DeletePending = panel.Provider == "codex" && codexRolePattern.MatchString(panel.Role) && (err == nil || panel.State == panelFinished)
+	panel.State = panelClosed
 	return saveJSON(panel.path, panel)
 }
 
 func (run *Run) retirePanel(ctx context.Context, panel Panel) bool {
-	if panel.State != "finished" || panel.PendingResult != "" {
+	if panel.State != panelFinished || panel.PendingResult != "" {
 		return false
 	}
 	if err := run.closePanel(ctx, &panel, false); err != nil {
@@ -79,7 +79,7 @@ func (run *Run) trimWorkers(ctx context.Context, final bool) {
 	left := min(2, run.Config.MaxParallel)
 	for i := len(panels) - 1; i >= 0; i-- {
 		panel := panels[i]
-		if panel.State != "finished" {
+		if panel.State != panelFinished {
 			continue
 		}
 		if !final {
@@ -162,7 +162,7 @@ func (run *Run) settlePendingHandoffs(ctx context.Context, retry bool) error {
 		if err != nil && !strings.Contains(err.Error(), "agent_not_found") {
 			return err
 		}
-		if err == nil && status != "idle" && status != "done" {
+		if err == nil && !status.awaitsInput() {
 			return fmt.Errorf("%s still %s, no replacement started", panel.AgentName, status)
 		}
 		agentGone := err != nil
@@ -177,7 +177,7 @@ func (run *Run) settlePendingHandoffs(ctx context.Context, retry bool) error {
 			}
 		} else if panel.BaseRevision != "" && isWorker(panel.Role) {
 			var report Report
-			if decodeStrict(data, &report) == nil && report.Status == "PASS" && strings.TrimSpace(report.Detail) != "" {
+			if decodeStrict(data, &report) == nil && report.Status == verdictPass && strings.TrimSpace(report.Detail) != "" {
 				i, ok := run.workerIndex(panel.Role)
 				if !ok {
 					return errors.New("invalid worker role")
@@ -204,7 +204,7 @@ func (run *Run) settlePendingHandoffs(ctx context.Context, retry bool) error {
 				} else if target.Candidate == panel.BaseRevision {
 					var sha string
 					var err error
-					if run.Phase == "confirming decisions" || panel.Recheck {
+					if run.Phase == phaseConfirmingDecisions || panel.Recheck {
 						sha, err = commitRecheck(ctx, panel.Dir, panel.BaseRevision)
 					} else {
 						sha, err = commitWork(ctx, panel.Dir, panel.BaseRevision, "Fix verification findings")
@@ -224,7 +224,7 @@ func (run *Run) settlePendingHandoffs(ctx context.Context, retry bool) error {
 				if run.Plan.designOnly() {
 					return fmt.Errorf("invalid pending Figma handoff %s: %w", panel.PendingResult, err)
 				}
-			} else if design.Status == "PASS" {
+			} else if design.Status == verdictPass {
 				previous, err := run.readDesign()
 				if err != nil && !os.IsNotExist(err) {
 					return err
@@ -235,7 +235,7 @@ func (run *Run) settlePendingHandoffs(ctx context.Context, retry bool) error {
 			}
 		}
 		panel.PendingResult = ""
-		panel.State = "finished"
+		panel.State = panelFinished
 		if err = saveJSON(panel.path, panel); err != nil {
 			return err
 		}
@@ -256,7 +256,7 @@ func (target Target) dropPins(ctx context.Context) {
 			}
 		}
 	}
-	if target.Saved == "" || target.Phase != "publishing" {
+	if target.Saved == "" || target.Phase != phasePublishing {
 		return
 	}
 	ref := "refs/heads/" + target.recoveryBranch()

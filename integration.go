@@ -23,17 +23,17 @@ func (run *Run) projectReportSchema() string {
 
 func (run *Run) projectVerdict(answer Report) Report {
 	switch answer.Status {
-	case "PASS", "BLOCKED", "ERROR", "SKIPPED":
+	case verdictPass, verdictBlocked, verdictError, verdictSkipped:
 		answer.Repo = ""
-	case "FAIL":
+	case verdictFail:
 		if target := run.target(answer.Repo); target.Repository == nil || target.ReadOnly {
-			return Report{Status: "BLOCKED", Detail: "Identify the changed repository responsible for the failure. " + answer.Detail}
+			return Report{Status: verdictBlocked, Detail: "Identify the changed repository responsible for the failure. " + answer.Detail}
 		}
 	default:
-		return Report{Status: "ERROR", Detail: "unknown verdict"}
+		return Report{Status: verdictError, Detail: "unknown verdict"}
 	}
 	if strings.TrimSpace(answer.Detail) == "" {
-		return Report{Status: "ERROR", Detail: "no verification evidence"}
+		return Report{Status: verdictError, Detail: "no verification evidence"}
 	}
 	return answer
 }
@@ -42,7 +42,7 @@ func (run *Run) checkIntegration(ctx context.Context) (result Report) {
 	defer func() { result.Name = "integration"; fmt.Printf("  ← %-16s %s\n", result.Name, result.Status) }()
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(run.Config.TimeoutMinutes)*time.Minute)
 	defer cancel()
-	fail := func(err error) Report { return Report{Status: "ERROR", Detail: err.Error()} }
+	fail := func(err error) Report { return Report{Status: verdictError, Detail: err.Error()} }
 	group, err := os.MkdirTemp(run.path("trees"), "integration-")
 	if err != nil {
 		return fail(err)

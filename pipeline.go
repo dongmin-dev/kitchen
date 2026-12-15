@@ -68,7 +68,7 @@ func waitForFlock(ctx context.Context, file *os.File, retry time.Duration) (*os.
 	}
 }
 func (target Target) runCheck(ctx context.Context, check Check) (report Report) {
-	report.Status = "ERROR"
+	report.Status = verdictError
 	defer func() {
 		report.Name = check.name
 		report.Repo = target.Name
@@ -97,7 +97,7 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 	}
 	defer func() {
 		if err := target.verifySiblings(ctx, filepath.Dir(dir), target.Name, heads); err != nil {
-			report.Status = "ERROR"
+			report.Status = verdictError
 			report.Detail = err.Error()
 		}
 	}()
@@ -106,13 +106,13 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 		if cleanup != nil {
 			defer func() {
 				if err := cleanup(); err != nil {
-					report.Status = "ERROR"
+					report.Status = verdictError
 					report.Detail += " Simulator cleanup: " + err.Error()
 				}
 			}()
 		}
 		if err != nil {
-			report.Status = "BLOCKED"
+			report.Status = verdictBlocked
 			report.Detail = err.Error()
 			return
 		}
@@ -125,7 +125,7 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 			report.Detail = err.Error()
 			return
 		case err == nil:
-			report.Status = "PASS"
+			report.Status = verdictPass
 			report.Detail = "Command exited 0. Log: " + log
 		case ctx.Err() != nil:
 			report.Detail = ctx.Err().Error()
@@ -141,7 +141,7 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 		report = answer
 	}
 	if err = requirePristine(ctx, dir, target.Candidate); err != nil {
-		report.Status = "ERROR"
+		report.Status = verdictError
 		report.Detail = err.Error()
 	}
 	return
@@ -160,7 +160,7 @@ func (target Target) runTestCommand(ctx context.Context, dir string) (log string
 }
 
 func (target Target) askCheck(ctx context.Context, dir string, check Check, heads map[string]string) (report Report, accepted bool) {
-	report.Status = "ERROR"
+	report.Status = verdictError
 	evidence, err := os.MkdirTemp(target.dir, check.name+"-evidence-")
 	if err != nil {
 		report.Detail = err.Error()
@@ -179,7 +179,7 @@ func (target Target) askCheck(ctx context.Context, dir string, check Check, head
 		}
 		defer func() {
 			if err := cleanTestOutputs(scratch, evidence, info); err != nil {
-				report.Status = "ERROR"
+				report.Status = verdictError
 				report.Detail += " Test cleanup: " + err.Error()
 			}
 		}()
@@ -198,7 +198,7 @@ func (target Target) askCheck(ctx context.Context, dir string, check Check, head
 	testCommandFailed := check.name == "tests" && target.Config.TestCommand != ""
 	missingScreenshot := strings.HasPrefix(check.name, "ui-") && len(screenshots(evidence)) == 0
 	switch answer.Status {
-	case "PASS", "FAIL", "BLOCKED", "SKIPPED", "ERROR":
+	case verdictPass, verdictFail, verdictBlocked, verdictSkipped, verdictError:
 	default:
 		report.Detail = "unknown verdict"
 		return
@@ -206,10 +206,10 @@ func (target Target) askCheck(ctx context.Context, dir string, check Check, head
 	switch {
 	case strings.TrimSpace(answer.Detail) == "":
 		report.Detail = "no evidence"
-	case answer.Status == "PASS" && testCommandFailed:
+	case answer.Status == verdictPass && testCommandFailed:
 		report.Detail = "test command failed, refusing agent override"
-	case answer.Status == "PASS" && missingScreenshot:
-		report.Status = "BLOCKED"
+	case answer.Status == verdictPass && missingScreenshot:
+		report.Status = verdictBlocked
 		report.Detail = "no screenshot produced"
 	default:
 		answer.Evidence = evidence
@@ -302,7 +302,7 @@ func (run *Run) execute(ctx context.Context) error {
 		}
 		run.trimWorkers(ctx, false)
 		run.Reports = nil
-		if err := run.enterPhase(fmt.Sprintf("checking #%d", run.Round+1)); err != nil {
+		if err := run.enterPhase(phaseChecking(run.Round + 1)); err != nil {
 			return err
 		}
 		results := run.runChecks(ctx)
@@ -317,11 +317,11 @@ func (run *Run) execute(ctx context.Context) error {
 		var blocks []string
 		for _, report := range results {
 			switch report.Status {
-			case "PASS":
-			case "FAIL":
+			case verdictPass:
+			case verdictFail:
 				failures = append(failures, report)
 			default:
-				blocks = append(blocks, report.label()+" "+report.Status+": "+report.Detail)
+				blocks = append(blocks, fmt.Sprintf("%s %s: %s", report.label(), report.Status, report.Detail))
 			}
 		}
 		if len(blocks) > 0 {
@@ -340,7 +340,7 @@ func (run *Run) execute(ctx context.Context) error {
 		if run.Round >= run.Config.MaxFixes {
 			return errors.New(fixLimitReached)
 		}
-		if err := run.enterPhase(fmt.Sprintf("fixing #%d", run.Round+1)); err != nil {
+		if err := run.enterPhase(phaseFixing(run.Round + 1)); err != nil {
 			return err
 		}
 		if err := run.repair(ctx, failures); err != nil {

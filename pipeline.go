@@ -307,53 +307,73 @@ func (run *Run) execute(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := run.checkUntilPassing(ctx); err != nil {
+		return err
+	}
+	return run.publish(ctx)
+}
+
+func (run *Run) checkpointChangedRepositories(ctx context.Context) error {
+	for _, target := range run.targets() {
+		if target.ReadOnly {
+			continue
+		}
+		if err := target.checkpoint(ctx); err != nil {
+			return fmt.Errorf("%s%w", target.label(), err)
+		}
+	}
+	return nil
+}
+
+func failuresAndBlocks(results []Report) (failures []Report, blocks []string) {
+	for _, report := range results {
+		switch report.Status {
+		case verdictPass:
+		case verdictFail:
+			failures = append(failures, report)
+		default:
+			blocks = append(blocks, fmt.Sprintf("%s %s: %s", report.label(), report.Status, report.Detail))
+		}
+	}
+	return failures, blocks
+}
+
+func (run *Run) checkRound(ctx context.Context) ([]Report, error) {
+	run.Reports = nil
+	if err := run.enterPhase(phaseChecking(run.Round + 1)); err != nil {
+		return nil, err
+	}
+	results := run.runChecks(ctx)
+	run.Reports = results
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return results, saveJSON(run.path(fmt.Sprintf("checks-%d-%d.json", run.BaseUpdates, run.Round)), results)
+}
+
+func (run *Run) checkUntilPassing(ctx context.Context) error {
 	for {
-		for _, target := range run.targets() {
-			if !target.ReadOnly {
-				if err := target.checkpoint(ctx); err != nil {
-					return fmt.Errorf("%s%w", target.label(), err)
-				}
-			}
+		if err := run.checkpointChangedRepositories(ctx); err != nil {
+			return err
 		}
 		if err := run.confirmSharedDecisions(ctx); err != nil {
 			return err
 		}
 		run.trimWorkers(ctx, false)
-		run.Reports = nil
-		if err := run.enterPhase(phaseChecking(run.Round + 1)); err != nil {
+		results, err := run.checkRound(ctx)
+		if err != nil {
 			return err
 		}
-		results := run.runChecks(ctx)
-		run.Reports = results
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err := saveJSON(run.path(fmt.Sprintf("checks-%d-%d.json", run.BaseUpdates, run.Round)), results); err != nil {
-			return err
-		}
-		var failures []Report
-		var blocks []string
-		for _, report := range results {
-			switch report.Status {
-			case verdictPass:
-			case verdictFail:
-				failures = append(failures, report)
-			default:
-				blocks = append(blocks, fmt.Sprintf("%s %s: %s", report.label(), report.Status, report.Detail))
-			}
-		}
+		failures, blocks := failuresAndBlocks(results)
 		if len(blocks) > 0 {
 			return errors.New(strings.Join(blocks, "\n"))
 		}
 		if len(failures) == 0 {
-			changed, err := run.updateBase(ctx)
-			if err != nil {
+			baseMoved, err := run.updateBase(ctx)
+			if err != nil || !baseMoved {
 				return err
 			}
-			if changed {
-				continue
-			}
-			break
+			continue
 		}
 		if run.Round >= run.Config.MaxFixes {
 			return errors.New(fixLimitReached)
@@ -365,5 +385,4 @@ func (run *Run) execute(ctx context.Context) error {
 			return err
 		}
 	}
-	return run.publish(ctx)
 }

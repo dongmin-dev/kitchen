@@ -138,7 +138,7 @@ func (panel *Panel) turnStarted(ctx context.Context, before HerdrAgent) (bool, e
 func (panel *Panel) sendPrompt(ctx context.Context, text string) error {
 	response, err := herdr(ctx, "agent", "prompt", panel.AgentName, text, "--wait", "--until", "working", "--until", "blocked", "--timeout", "12000")
 	if err != nil {
-		if strings.Contains(err.Error(), "agent_blocked") {
+		if herdrFailed(err, herdrAgentBlocked) {
 			return errDialog
 		}
 		if ctx.Err() != nil {
@@ -222,14 +222,14 @@ func (panel *Panel) deliver(ctx context.Context, before HerdrAgent, text string)
 	}
 	switch {
 	// Herdr rejects agent_not_ready before writing any bytes.
-	case strings.Contains(err.Error(), "agent_not_ready"):
+	case herdrFailed(err, herdrAgentNotReady):
 		if err = sleep(ctx, 350*time.Millisecond); err != nil {
 			return err
 		}
 		if before, err = panel.waitReady(ctx, false); err != nil {
 			return err
 		}
-	case strings.Contains(err.Error(), "agent_prompt_stalled"):
+	case herdrFailed(err, herdrPromptStalled):
 		if resend, err := panel.recoverStall(ctx, before, text, untouched); !resend {
 			return err
 		}

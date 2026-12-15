@@ -69,7 +69,7 @@ func (run *Run) repair(ctx context.Context, failures []Report) error {
 		if err != nil {
 			return err
 		}
-		next, err := commitWork(ctx, dir, target.Candidate, "Fix verification findings")
+		next, err := commitWork(ctx, dir, target.Candidate, fixCommitMessage)
 		if err != nil {
 			return err
 		}

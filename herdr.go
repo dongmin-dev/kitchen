@@ -108,6 +108,19 @@ func herdr(ctx context.Context, args ...string) (HerdrResponse, error) {
 	}
 	return response, nil
 }
+
+const (
+	herdrAgentNotFound = "agent_not_found"
+	herdrAgentNotReady = "agent_not_ready"
+	herdrAgentBlocked  = "agent_blocked"
+	herdrPromptStalled = "agent_prompt_stalled"
+	herdrPaneBusy      = "agent_pane_busy"
+)
+
+func herdrFailed(err error, code string) bool {
+	return err != nil && strings.Contains(err.Error(), code)
+}
+
 func checkHerdr(ctx context.Context) error { _, err := herdr(ctx, "workspace", "list"); return err }
 func (run *Run) openPanel(ctx context.Context, dir string, panel *Panel) error {
 	layout := &run.layout
@@ -296,8 +309,8 @@ func (panel *Panel) startAgent(ctx context.Context, flags []string) error {
 		if err == nil {
 			return nil
 		}
-		startedButBlocked := strings.Contains(err.Error(), "agent_not_ready")
-		paneBusy := strings.Contains(err.Error(), "agent_pane_busy")
+		startedButBlocked := herdrFailed(err, herdrAgentNotReady)
+		paneBusy := herdrFailed(err, herdrPaneBusy)
 		if startedButBlocked {
 			return nil
 		}

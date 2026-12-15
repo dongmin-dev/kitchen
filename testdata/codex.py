@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Local Codex CLI double. Accept only recorded assignments from the fake Herdr."""
 import json
 import os
 from pathlib import Path

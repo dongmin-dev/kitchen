@@ -21,7 +21,6 @@ func sameDir(a, b string) bool {
 	return e == nil && f == nil && x.IsDir() && os.SameFile(x, y)
 }
 
-// Keep the TUI input short and deterministic. User text belongs in the file.
 func assignmentPrompt(role, task string) string {
 	return fmt.Sprintf("Kitchen · %s. Read the assignment in %q and carry it out now, including the JSON result file.", role, task)
 }
@@ -60,8 +59,6 @@ func (p *panel) screen(ctx context.Context) string {
 	return r.Result.Read.Text
 }
 
-// Only the last bordered input box is actionable. Ignore echoed prompts in
-// the transcript and refuse ambiguous menus, incomplete boxes and partial text.
 func composer(screen, provider string) (string, bool) {
 	marker := "›"
 	if provider == "claude" {
@@ -99,8 +96,7 @@ func composer(screen, provider string) (string, bool) {
 	return "", false
 }
 
-// Soft wraps may consume a space or split a path. Keep spaces inside each
-// rendered row significant so a different path can never match our draft.
+// Soft wraps may consume a space or split a path.
 func sameDraft(body, prompt string) bool {
 	for _, line := range strings.Split(body, "\n") {
 		rest, ok := strings.CutPrefix(prompt, line)
@@ -175,8 +171,7 @@ func (p *panel) deliver(ctx context.Context, before agentInfo, text string) erro
 		if attempt != 0 || !strings.Contains(err.Error(), "agent_prompt_stalled") {
 			return fmt.Errorf("%w: %v", errDelivery, err)
 		}
-		// A stall can also mean late detection. Require two matching snapshots
-		// and recheck identity, lifecycle and the handoff before any recovery.
+		// A stall can also mean late detection.
 		screen := p.screen(ctx)
 		if e := delay(ctx, 750*time.Millisecond); e != nil {
 			return e

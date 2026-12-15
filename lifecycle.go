@@ -25,8 +25,6 @@ func (j *Job) releaseTree(ctx context.Context, dir string) {
 	}
 }
 
-// Persist closure before touching conversation history. Never hold the layout
-// mutex while calling Codex, so independent checks can open and retire panes.
 func (j *Job) closePanel(ctx context.Context, p *panel, discard bool) error {
 	j.panes.mu.Lock()
 	defer j.panes.mu.Unlock()
@@ -173,7 +171,6 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 			if !os.IsNotExist(e) {
 				return e
 			}
-			// A missing agent is not proof that its assignment was never run.
 			if !retry {
 				return fmt.Errorf("%s has no handoff yet. Inspect before using resume --retry-missing", p.Name)
 			}

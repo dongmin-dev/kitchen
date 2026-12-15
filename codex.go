@@ -31,7 +31,6 @@ type codexTurn struct {
 	}
 }
 
-// Use the installed Codex protocol, independent of its local database layout.
 type codexRPC struct {
 	in  *json.Encoder
 	out *json.Decoder
@@ -62,8 +61,6 @@ func (c *codexRPC) call(method string, params, result any) error {
 	}
 }
 
-// A UUID or a job directory alone cannot establish ownership. Reconstruct only
-// this panel's random assignment paths, including its original pre-2.3 prompt.
 func (j *Job) codexPrompts(p panel) (map[string]bool, error) {
 	if !validID.MatchString(j.ID) || j.dir != filepath.Join(root(), j.ID) || j.treeRoot(p.Dir) == "" || !codexRole.MatchString(p.Role) || filepath.Dir(p.path) != j.dir {
 		return nil, errors.New("unverified Codex panel path or role")
@@ -115,8 +112,6 @@ func (t codexTurn) own(prompts map[string]bool) bool {
 	return found
 }
 
-// Return an empty ID for already-removed or unowned threads. In particular,
-// do not follow forks or delete a conversation a user has since continued.
 func (j *Job) closedThread(ctx context.Context, p panel) (string, error) {
 	prompts, err := j.codexPrompts(p)
 	if err != nil {
@@ -151,8 +146,7 @@ func (j *Job) closedThread(ctx context.Context, p panel) (string, error) {
 		return "", err
 	}
 	dirs := []string{p.Dir}
-	// On macOS the CLI can store /private/var for a /var checkout. The
-	// checkout itself may have been removed before a cleanup retry.
+	// On macOS the CLI can store /private/var for a /var checkout.
 	if physical, e := filepath.EvalSymlinks(j.dir); e == nil && physical != j.dir {
 		dirs = append(dirs, physical+strings.TrimPrefix(p.Dir, j.dir))
 	}

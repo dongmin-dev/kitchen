@@ -10,7 +10,7 @@ import (
 )
 
 func TestPromptDelivery(t *testing.T) {
-	for _, tc := range []struct {
+	for _, scenario := range []struct {
 		mode, provider, problem string
 		prompts, enters         int
 	}{
@@ -29,41 +29,41 @@ func TestPromptDelivery(t *testing.T) {
 		{"stalled-other", "claude", "unconfirmed", 1, 0},
 		{"stalled-activity", "codex", "unconfirmed", 1, 0},
 	} {
-		t.Run(tc.mode+"-"+tc.provider, func(t *testing.T) {
-			fixture(t, tc.mode)
-			j, e := dispatchTestRun(t, "--local")
-			must(t, e)
-			dir, e := j.target("").newTree(t.Context(), "worker-1", j.Base)
-			must(t, e)
+		t.Run(scenario.mode+"-"+scenario.provider, func(t *testing.T) {
+			fixture(t, scenario.mode)
+			run, err := dispatchTestRun(t, "--local")
+			must(t, err)
+			dir, err := run.target("").newTree(t.Context(), "worker-1", run.Base)
+			must(t, err)
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			var r Report
-			e = j.runAgent(ctx, dir, "worker-1", tc.provider, "high", "Implement only task 1: write a", reportSchema, &r)
-			ps := openPanels(j)
-			if len(ps) != 1 {
-				t.Fatal(ps)
+			var report Report
+			err = run.runAgent(ctx, dir, "worker-1", scenario.provider, "high", "Implement only task 1: write a", reportSchema, &report)
+			panels := openPanels(run)
+			if len(panels) != 1 {
+				t.Fatal(panels)
 			}
-			p := ps[0]
-			if tc.problem != "" {
-				if e == nil || !strings.Contains(e.Error(), tc.problem) || p.PendingResult == "" || p.State != "stopped" {
-					t.Fatal(e, p)
+			panel := panels[0]
+			if scenario.problem != "" {
+				if err == nil || !strings.Contains(err.Error(), scenario.problem) || panel.PendingResult == "" || panel.State != "stopped" {
+					t.Fatal(err, panel)
 				}
 				t.Setenv("MODE", "disappeared")
-				must(t, j.settlePendingHandoffs(t.Context(), false))
-				if openPanels(j)[0].PendingResult != "" {
+				must(t, run.settlePendingHandoffs(t.Context(), false))
+				if openPanels(run)[0].PendingResult != "" {
 					t.Fatal("vanished agent still holds its assignment")
 				}
 			} else {
-				must(t, e)
-				if r.Status != "PASS" || p.PendingResult != "" || p.State != "finished" || read(t, filepath.Join(dir, "a")) != "a\n" {
-					t.Fatal(p, r)
+				must(t, err)
+				if report.Status != "PASS" || panel.PendingResult != "" || panel.State != "finished" || read(t, filepath.Join(dir, "a")) != "a\n" {
+					t.Fatal(panel, report)
 				}
 				if strings.Count(read(t, os.Getenv("TRACE")), "worker1 ") != 1 {
 					t.Fatal("assignment executed more than once")
 				}
 			}
 			trace := read(t, os.Getenv("TRACE")+".herdr")
-			if strings.Count(trace, "agent prompt ") != tc.prompts || strings.Count(trace, "agent send-keys ") != tc.enters || strings.Count(trace, "--wait --until working --until blocked") != tc.prompts || strings.Count(trace, "agent start ") != 1 {
+			if strings.Count(trace, "agent prompt ") != scenario.prompts || strings.Count(trace, "agent send-keys ") != scenario.enters || strings.Count(trace, "--wait --until working --until blocked") != scenario.prompts || strings.Count(trace, "agent start ") != 1 {
 				t.Fatal(trace)
 			}
 		})
@@ -71,7 +71,7 @@ func TestPromptDelivery(t *testing.T) {
 }
 
 func TestComposer(t *testing.T) {
-	for _, tc := range []struct {
+	for _, scenario := range []struct {
 		screen, provider, want string
 		ok                     bool
 	}{
@@ -83,8 +83,8 @@ func TestComposer(t *testing.T) {
 		{"───\n› Ask Codex to do anything\n───", "codex", "Ask Codex to do anything", true},
 		{"no draft", "codex", "", false},
 	} {
-		if got, ok := composerDraft(tc.screen, tc.provider); got != tc.want || ok != tc.ok {
-			t.Errorf("composerDraft(%q) = %q %t", tc.screen, got, ok)
+		if got, ok := composerDraft(scenario.screen, scenario.provider); got != scenario.want || ok != scenario.ok {
+			t.Errorf("composerDraft(%q) = %q %t", scenario.screen, got, ok)
 		}
 	}
 }

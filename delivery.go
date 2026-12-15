@@ -13,51 +13,51 @@ import (
 var errDialog = errors.New("Herdr reported an interactive dialog. Orchestrator must diagnose the prerequisite. No answer was sent")
 var errDelivery = errors.New("prompt delivery unconfirmed. Orchestrator must inspect before using resume --retry-missing")
 
-func sameDir(a, b string) bool {
-	if a == b {
+func sameDir(first, second string) bool {
+	if first == second {
 		return true
 	}
-	x, e := os.Stat(a)
-	y, f := os.Stat(b)
-	return e == nil && f == nil && x.IsDir() && os.SameFile(x, y)
+	firstInfo, firstErr := os.Stat(first)
+	secondInfo, secondErr := os.Stat(second)
+	return firstErr == nil && secondErr == nil && firstInfo.IsDir() && os.SameFile(firstInfo, secondInfo)
 }
 
 func assignmentPrompt(role, task string) string {
 	return fmt.Sprintf("Kitchen · %s. Read the assignment in %q and carry it out now, including the JSON result file.", role, task)
 }
 
-func (a HerdrAgent) acceptsPrompt(fresh bool) bool {
+func (agent HerdrAgent) acceptsPrompt(fresh bool) bool {
 	// Herdr can recognize a fresh Codex composer before its first idle event.
-	return a.InteractiveReady && !a.LaunchPending && (a.Status == "idle" || a.Status == "done" ||
-		(fresh && a.Provider == "codex" && a.Status == "unknown"))
+	return agent.InteractiveReady && !agent.LaunchPending && (agent.Status == "idle" || agent.Status == "done" ||
+		(fresh && agent.Provider == "codex" && agent.Status == "unknown"))
 }
 
-func (p *Panel) waitReady(ctx context.Context, fresh bool) (HerdrAgent, error) {
+func (panel *Panel) waitReady(ctx context.Context, fresh bool) (HerdrAgent, error) {
 	limit, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	for {
-		a, err := p.herdrAgent(limit)
+		agent, err := panel.herdrAgent(limit)
 		if err != nil {
-			return a, err
+			return agent, err
 		}
-		if a.Status == "blocked" {
-			return a, errDialog
+		if agent.Status == "blocked" {
+			return agent, errDialog
 		}
-		if a.acceptsPrompt(fresh) {
-			return a, nil
+		if agent.acceptsPrompt(fresh) {
+			return agent, nil
 		}
 		if err := sleep(limit, 250*time.Millisecond); err != nil {
-			return a, fmt.Errorf("agent is %s and not ready for a prompt: %w", a.Status, err)
+			return agent, fmt.Errorf("agent is %s and not ready for a prompt: %w", agent.Status, err)
 		}
 	}
 }
 
-func (p *Panel) visibleScreen(ctx context.Context) string {
-	r, err := herdr(ctx, "agent", "read", p.AgentName, "--source", "visible")
-	if err != nil || r.Result.Read.Pane != p.PaneID {
+func (panel *Panel) visibleScreen(ctx context.Context) string {
+	response, err := herdr(ctx, "agent", "read", panel.AgentName, "--source", "visible")
+	if err != nil || response.Result.Read.Pane != panel.PaneID {
 		return ""
 	}
-	return r.Result.Read.Text
+	return response.Result.Read.Text
 }
 
 var dialogFooters = []string{"enter to select", "esc to cancel", "enter to confirm", "enter to submit", "enter continue", "enter to continue", "esc skip"}
@@ -115,28 +115,28 @@ func sameDraft(body, prompt string) bool {
 	return prompt == ""
 }
 
-func (p *Panel) turnStarted(ctx context.Context, before HerdrAgent) (bool, error) {
-	a, err := p.herdrAgent(ctx)
+func (panel *Panel) turnStarted(ctx context.Context, before HerdrAgent) (bool, error) {
+	agent, err := panel.herdrAgent(ctx)
 	if err != nil {
 		return false, err
 	}
-	if a.Status == "blocked" {
+	if agent.Status == "blocked" {
 		return false, errDialog
 	}
-	if a.Status == "working" || a.CompletionSeq > before.CompletionSeq {
+	if agent.Status == "working" || agent.CompletionSeq > before.CompletionSeq {
 		return true, nil
 	}
-	if _, err := os.Stat(p.PendingResult); !os.IsNotExist(err) {
+	if _, err := os.Stat(panel.PendingResult); !os.IsNotExist(err) {
 		return err == nil, err
 	}
-	if a.StateChangeSeq != before.StateChangeSeq || !a.acceptsPrompt(before.Status == "unknown") {
+	if agent.StateChangeSeq != before.StateChangeSeq || !agent.acceptsPrompt(before.Status == "unknown") {
 		return false, errDelivery
 	}
 	return false, nil
 }
 
-func (p *Panel) sendPrompt(ctx context.Context, text string) error {
-	r, err := herdr(ctx, "agent", "prompt", p.AgentName, text, "--wait", "--until", "working", "--until", "blocked", "--timeout", "12000")
+func (panel *Panel) sendPrompt(ctx context.Context, text string) error {
+	response, err := herdr(ctx, "agent", "prompt", panel.AgentName, text, "--wait", "--until", "working", "--until", "blocked", "--timeout", "12000")
 	if err != nil {
 		if strings.Contains(err.Error(), "agent_blocked") {
 			return errDialog
@@ -146,11 +146,11 @@ func (p *Panel) sendPrompt(ctx context.Context, text string) error {
 		}
 		return fmt.Errorf("%w: %v", errDelivery, err)
 	}
-	a := r.Result.Agent
-	if err := p.confirmIdentity(a); err != nil {
+	agent := response.Result.Agent
+	if err := panel.confirmIdentity(agent); err != nil {
 		return err
 	}
-	switch a.Status {
+	switch agent.Status {
 	case "blocked":
 		return errDialog
 	case "working":
@@ -159,64 +159,64 @@ func (p *Panel) sendPrompt(ctx context.Context, text string) error {
 	return errDelivery
 }
 
-func (p *Panel) unlessStarted(ctx context.Context, before HerdrAgent, doubt error) error {
-	if ok, err := p.turnStarted(ctx, before); ok || err != nil {
+func (panel *Panel) unlessStarted(ctx context.Context, before HerdrAgent, doubt error) error {
+	if ok, err := panel.turnStarted(ctx, before); ok || err != nil {
 		return err
 	}
 	return doubt
 }
 
-func (p *Panel) submitDraft(ctx context.Context, before HerdrAgent) error {
-	fmt.Println("  ↻ submitting the existing draft for", p.AgentName)
-	if _, err := herdr(ctx, "agent", "send-keys", p.AgentName, "enter"); err != nil {
+func (panel *Panel) submitDraft(ctx context.Context, before HerdrAgent) error {
+	fmt.Println("  ↻ submitting the existing draft for", panel.AgentName)
+	if _, err := herdr(ctx, "agent", "send-keys", panel.AgentName, "enter"); err != nil {
 		return err
 	}
 	for i := 0; i < 20; i++ {
 		if err := sleep(ctx, 300*time.Millisecond); err != nil {
 			return err
 		}
-		if ok, err := p.turnStarted(ctx, before); ok || err != nil {
+		if ok, err := panel.turnStarted(ctx, before); ok || err != nil {
 			return err
 		}
 	}
 	return errDelivery
 }
 
-func (p *Panel) recoverStall(ctx context.Context, before HerdrAgent, text, untouched string) (resend bool, err error) {
-	if ok, err := p.turnStarted(ctx, before); ok || err != nil {
+func (panel *Panel) recoverStall(ctx context.Context, before HerdrAgent, text, untouched string) (resend bool, err error) {
+	if ok, err := panel.turnStarted(ctx, before); ok || err != nil {
 		return false, err
 	}
 	// A stall can also mean late detection.
-	screen := p.visibleScreen(ctx)
+	screen := panel.visibleScreen(ctx)
 	if err := sleep(ctx, 750*time.Millisecond); err != nil {
 		return false, err
 	}
-	settled := p.visibleScreen(ctx)
-	if ok, err := p.turnStarted(ctx, before); ok || err != nil {
+	settled := panel.visibleScreen(ctx)
+	if ok, err := panel.turnStarted(ctx, before); ok || err != nil {
 		return false, err
 	}
-	draft, found := composerDraft(screen, p.Provider)
-	again, stable := composerDraft(settled, p.Provider)
+	draft, found := composerDraft(screen, panel.Provider)
+	again, stable := composerDraft(settled, panel.Provider)
 	if !found || !stable || draft != again {
 		return false, errDelivery
 	}
 	if sameDraft(draft, text) && screen != untouched {
-		return false, p.submitDraft(ctx, before)
+		return false, panel.submitDraft(ctx, before)
 	}
 	screenUnchanged := untouched == screen && screen == settled
-	mentionsAssignment := strings.Contains(screen, strings.TrimSuffix(p.PendingResult, ".json"))
+	mentionsAssignment := strings.Contains(screen, strings.TrimSuffix(panel.PendingResult, ".json"))
 	if !placeholderOnly(draft) || !screenUnchanged || mentionsAssignment {
 		return false, errDelivery
 	}
-	fmt.Println("  ↻ retrying unchanged input for", p.AgentName)
+	fmt.Println("  ↻ retrying unchanged input for", panel.AgentName)
 	return true, nil
 }
 
-func (p *Panel) deliver(ctx context.Context, before HerdrAgent, text string) error {
+func (panel *Panel) deliver(ctx context.Context, before HerdrAgent, text string) error {
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	untouched := p.visibleScreen(ctx)
-	err := p.sendPrompt(ctx, text)
+	untouched := panel.visibleScreen(ctx)
+	err := panel.sendPrompt(ctx, text)
 	if !errors.Is(err, errDelivery) {
 		return err
 	}
@@ -226,18 +226,18 @@ func (p *Panel) deliver(ctx context.Context, before HerdrAgent, text string) err
 		if err = sleep(ctx, 350*time.Millisecond); err != nil {
 			return err
 		}
-		if before, err = p.waitReady(ctx, false); err != nil {
+		if before, err = panel.waitReady(ctx, false); err != nil {
 			return err
 		}
 	case strings.Contains(err.Error(), "agent_prompt_stalled"):
-		if resend, err := p.recoverStall(ctx, before, text, untouched); !resend {
+		if resend, err := panel.recoverStall(ctx, before, text, untouched); !resend {
 			return err
 		}
 	default:
-		return p.unlessStarted(ctx, before, err)
+		return panel.unlessStarted(ctx, before, err)
 	}
-	if err = p.sendPrompt(ctx, text); !errors.Is(err, errDelivery) {
+	if err = panel.sendPrompt(ctx, text); !errors.Is(err, errDelivery) {
 		return err
 	}
-	return p.unlessStarted(ctx, before, err)
+	return panel.unlessStarted(ctx, before, err)
 }

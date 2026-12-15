@@ -12,22 +12,22 @@ import (
 
 func TestBlockedRecoveryExtension(t *testing.T) {
 	fixture(t, "broken")
-	j, e := startRun(t, "--local", "--fixes", "1")
-	if e == nil || j.Problem != fixLimitReached || gitOutput(t, "rev-parse", j.recoveryBranch()) != j.Candidate {
-		t.Fatal(j, e)
+	run, err := startRun(t, "--local", "--fixes", "1")
+	if err == nil || run.Problem != fixLimitReached || gitOutput(t, "rev-parse", run.recoveryBranch()) != run.Candidate {
+		t.Fatal(run, err)
 	}
-	if j.extendFixes(11) == nil {
+	if run.extendFixes(11) == nil {
 		t.Fatal("unbounded extension")
 	}
-	must(t, j.extendFixes(1))
+	must(t, run.extendFixes(1))
 	t.Setenv("MODE", "")
-	must(t, runController(t.Context(), j))
-	after, e := loadRun(j.ID)
-	must(t, e)
-	if after.Phase != "done" || after.Candidate != j.Candidate || after.Config.MaxFixes != 2 {
+	must(t, runController(t.Context(), run))
+	after, err := loadRun(run.ID)
+	must(t, err)
+	if after.Phase != "done" || after.Candidate != run.Candidate || after.Config.MaxFixes != 2 {
 		t.Fatal(after)
 	}
-	if gitOutput(t, "branch", "--list", j.recoveryBranch()) != "" || gitOutput(t, "rev-parse", j.resultBranch()) != j.Candidate {
+	if gitOutput(t, "branch", "--list", run.recoveryBranch()) != "" || gitOutput(t, "rev-parse", run.resultBranch()) != run.Candidate {
 		t.Fatal("failed to promote candidate")
 	}
 	trace := read(t, os.Getenv("TRACE")+".herdr")
@@ -40,111 +40,111 @@ func TestBlockedRecoveryExtension(t *testing.T) {
 }
 func TestPreserveRecoveryEdits(t *testing.T) {
 	fixture(t, "broken")
-	j, e := startRun(t, "--local", "--fixes", "0")
-	if e == nil {
+	run, err := startRun(t, "--local", "--fixes", "0")
+	if err == nil {
 		t.Fatal("expected failed gate")
 	}
-	gitOutput(t, "branch", "-f", j.recoveryBranch(), j.Base)
-	if err := runController(t.Context(), j); err == nil || !strings.Contains(err.Error(), "refusing") {
+	gitOutput(t, "branch", "-f", run.recoveryBranch(), run.Base)
+	if err := runController(t.Context(), run); err == nil || !strings.Contains(err.Error(), "refusing") {
 		t.Fatal(err)
 	}
-	if gitOutput(t, "rev-parse", j.recoveryBranch()) != j.Base {
+	if gitOutput(t, "rev-parse", run.recoveryBranch()) != run.Base {
 		t.Fatal("edits overwritten")
 	}
 }
 func TestCheapFailureSkipsScreens(t *testing.T) {
-	j := designRun(t, "blocked")
-	if runController(t.Context(), j) == nil {
+	run := designRun(t, "blocked")
+	if runController(t.Context(), run) == nil {
 		t.Fatal("expected blocked review")
 	}
 	data := read(t, os.Getenv("TRACE")+".herdr")
 	if strings.Contains(data, "r0-ui-") || strings.Contains(read(t, os.Getenv("TRACE")), "compared") {
 		t.Fatal("premature UI")
 	}
-	if len(openPanels(j)) > 3 {
+	if len(openPanels(run)) > 3 {
 		t.Fatal("unbounded panel count")
 	}
 	t.Setenv("MODE", "design")
-	must(t, runController(t.Context(), j))
+	must(t, runController(t.Context(), run))
 	if !strings.Contains(read(t, os.Getenv("TRACE")), "compared") {
 		t.Fatal("published without design review")
 	}
 }
 func TestOwnerByFile(t *testing.T) {
 	fixture(t, "")
-	j, e := startRun(t, "--local")
-	must(t, e)
-	gitOutput(t, "checkout", "-q", "--detach", j.TaskCommits[1])
+	run, err := startRun(t, "--local")
+	must(t, err)
+	gitOutput(t, "checkout", "-q", "--detach", run.TaskCommits[1])
 	must(t, os.WriteFile("b", []byte("new"), 0600))
 	must(t, os.WriteFile("data.ts", []byte("data"), 0600))
 	gitOutput(t, "add", "data.ts")
 	gitOutput(t, "commit", "-qm", "data")
-	j.TaskCommits[1] = gitOutput(t, "rev-parse", "HEAD")
-	if j.owningTask(t.Context(), Report{Name: "review-codex", Detail: "bug in data.ts:72"}) != 1 {
+	run.TaskCommits[1] = gitOutput(t, "rev-parse", "HEAD")
+	if run.owningTask(t.Context(), Report{Name: "review-codex", Detail: "bug in data.ts:72"}) != 1 {
 		t.Fatal("wrong file owner")
 	}
-	j.Plan.Tasks[1].Paths = []string{"src/data/"}
-	if j.owningTask(t.Context(), Report{Name: "review-claude", Detail: "src/data/other.ts:1"}) != 1 {
+	run.Plan.Tasks[1].Paths = []string{"src/data/"}
+	if run.owningTask(t.Context(), Report{Name: "review-claude", Detail: "src/data/other.ts:1"}) != 1 {
 		t.Fatal("wrong path owner")
 	}
 }
 func TestChefWakeOnce(t *testing.T) {
 	fixture(t, "")
-	j, e := dispatchTestRun(t, "--local")
-	must(t, e)
+	run, err := dispatchTestRun(t, "--local")
+	must(t, err)
 	t.Setenv("KITCHEN_WATCH_KEY", "")
-	settings, e := chefHooks("/stub/kitchen")
-	must(t, e)
+	settings, err := chefHooks("/stub/kitchen")
+	must(t, err)
 	if !strings.Contains(settings, "asyncRewake") || !strings.Contains(settings, "_watch") {
 		t.Fatal(settings)
 	}
-	must(t, armWatcher(j))
+	must(t, armWatcher(run))
 	out := new(bytes.Buffer)
-	must(t, j.enterPhase("blocked"))
-	wake, e := watchChef(t.Context(), out, time.Millisecond)
-	must(t, e)
-	if !wake || !strings.Contains(out.String(), j.ID) {
+	must(t, run.enterPhase("blocked"))
+	wake, err := watchChef(t.Context(), out, time.Millisecond)
+	must(t, err)
+	if !wake || !strings.Contains(out.String(), run.ID) {
 		t.Fatal(out)
 	}
-	wake, e = watchChef(t.Context(), out, time.Millisecond)
-	must(t, e)
+	wake, err = watchChef(t.Context(), out, time.Millisecond)
+	must(t, err)
 	if wake {
 		t.Fatal("duplicate notification")
 	}
 }
 func TestLateHandoff(t *testing.T) {
 	fixture(t, "hang")
-	j, e := dispatchTestRun(t, "--local")
-	must(t, e)
+	run, err := dispatchTestRun(t, "--local")
+	must(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if runController(ctx, j) == nil {
+	if runController(ctx, run) == nil {
 		t.Fatal("expected timeout")
 	}
 	trace := read(t, os.Getenv("TRACE")+".herdr")
-	if runController(t.Context(), j) == nil {
+	if runController(t.Context(), run) == nil {
 		t.Fatal("duplicated live job")
 	}
 	if strings.Count(read(t, os.Getenv("TRACE")+".herdr"), "agent prompt ") != strings.Count(trace, "agent prompt ") {
 		t.Fatal("resent pending work")
 	}
-	for _, p := range openPanels(j) {
-		if p.PendingResult == "" {
-			t.Fatal(p)
+	for _, panel := range openPanels(run) {
+		if panel.PendingResult == "" {
+			t.Fatal(panel)
 		}
-		must(t, os.Remove(os.Getenv("TRACE")+".panes/"+p.AgentName+".busy"))
-		if e := j.settlePendingHandoffs(t.Context(), false); e == nil {
+		must(t, os.Remove(os.Getenv("TRACE")+".panes/"+panel.AgentName+".busy"))
+		if err := run.settlePendingHandoffs(t.Context(), false); err == nil {
 			t.Fatal("idle without result was retried")
 		}
 		file := "a"
-		if p.Role == "worker-2" {
+		if panel.Role == "worker-2" {
 			file = "b"
 		}
-		must(t, os.WriteFile(filepath.Join(p.Dir, file), []byte("late"), 0600))
-		must(t, saveJSON(p.PendingResult, Report{Status: "PASS", Detail: "late success"}))
+		must(t, os.WriteFile(filepath.Join(panel.Dir, file), []byte("late"), 0600))
+		must(t, saveJSON(panel.PendingResult, Report{Status: "PASS", Detail: "late success"}))
 	}
 	t.Setenv("MODE", "")
-	must(t, runController(t.Context(), j))
+	must(t, runController(t.Context(), run))
 	trace = read(t, os.Getenv("TRACE")+".herdr")
 	if strings.Count(trace, "agent prompt k-worker-") != 2 {
 		t.Fatal(trace)
@@ -153,15 +153,15 @@ func TestLateHandoff(t *testing.T) {
 
 func TestResumeRepairsExistingCandidate(t *testing.T) {
 	fixture(t, "fix")
-	j, e := startRun(t, "--local", "--fixes", "0")
-	if e == nil || j.Problem != fixLimitReached {
-		t.Fatal(j, e)
+	run, err := startRun(t, "--local", "--fixes", "0")
+	if err == nil || run.Problem != fixLimitReached {
+		t.Fatal(run, err)
 	}
-	candidate := j.Candidate
-	must(t, j.extendFixes(1))
-	must(t, runController(t.Context(), j))
-	after, e := loadRun(j.ID)
-	must(t, e)
+	candidate := run.Candidate
+	must(t, run.extendFixes(1))
+	must(t, runController(t.Context(), run))
+	after, err := loadRun(run.ID)
+	must(t, err)
 	if after.Phase != "done" || after.Round != 1 || gitOutput(t, "rev-parse", after.Candidate+"^") != candidate || gitOutput(t, "show", after.Candidate+":fixed") != "corrected" {
 		t.Fatal(after)
 	}
@@ -170,42 +170,42 @@ func TestResumeRepairsExistingCandidate(t *testing.T) {
 func TestChefRejectsDuplicate(t *testing.T) {
 	fixture(t, "")
 	t.Setenv("KITCHEN_WATCH_KEY", strings.Repeat("a", 32))
-	j, e := dispatchTestRun(t, "--local")
-	must(t, e)
-	must(t, armWatcher(j))
-	if unlock, e := reserveChef(t.Context(), ""); e == nil {
+	run, err := dispatchTestRun(t, "--local")
+	must(t, err)
+	must(t, armWatcher(run))
+	if unlock, err := reserveChef(t.Context(), ""); err == nil {
 		unlock()
 		t.Fatal("duplicate accepted")
 	}
-	must(t, j.enterPhase("interrupted"))
-	unlock, e := reserveChef(t.Context(), "")
-	must(t, e)
+	must(t, run.enterPhase("interrupted"))
+	unlock, err := reserveChef(t.Context(), "")
+	must(t, err)
 	unlock()
 }
 func TestSevenWorkersRetainOnlyTwo(t *testing.T) {
 	fixture(t, "blocked")
-	c, _, e := chefOptions(t.Context(), []string{"--local", "--jobs", "4"})
-	must(t, e)
-	p := Plan{Title: "Seven workers", Acceptance: "all modules"}
+	config, _, err := chefOptions(t.Context(), []string{"--local", "--jobs", "4"})
+	must(t, err)
+	plan := Plan{Title: "Seven workers", Acceptance: "all modules"}
 	for i := 0; i < 7; i++ {
-		p.Tasks = append(p.Tasks, Task{Agent: "claude", Task: "write one module"})
+		plan.Tasks = append(plan.Tasks, Task{Agent: "claude", Task: "write one module"})
 	}
-	j, e := createRun(t.Context(), c, Request{"seven", p})
-	must(t, e)
-	if runController(t.Context(), j) == nil {
+	run, err := createRun(t.Context(), config, Request{"seven", plan})
+	must(t, err)
+	if runController(t.Context(), run) == nil {
 		t.Fatal("review should block")
 	}
-	j, e = loadRun(j.ID)
-	must(t, e)
-	if j.Candidate == "" || len(openPanels(j)) != 2 || strings.Count(gitOutput(t, "worktree", "list"), "/trees/") != 2 {
-		t.Fatal(j, openPanels(j))
+	run, err = loadRun(run.ID)
+	must(t, err)
+	if run.Candidate == "" || len(openPanels(run)) != 2 || strings.Count(gitOutput(t, "worktree", "list"), "/trees/") != 2 {
+		t.Fatal(run, openPanels(run))
 	}
-	for _, sha := range j.TaskCommits {
-		gitOutput(t, "merge-base", "--is-ancestor", sha, j.recoveryBranch())
+	for _, sha := range run.TaskCommits {
+		gitOutput(t, "merge-base", "--is-ancestor", sha, run.recoveryBranch())
 	}
 	t.Setenv("MODE", "")
-	must(t, runController(t.Context(), j))
-	if len(openPanels(j)) != 0 || strings.Contains(gitOutput(t, "worktree", "list"), "/trees/") {
+	must(t, runController(t.Context(), run))
+	if len(openPanels(run)) != 0 || strings.Contains(gitOutput(t, "worktree", "list"), "/trees/") {
 		t.Fatal("resources remain")
 	}
 }

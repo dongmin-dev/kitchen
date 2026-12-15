@@ -7,28 +7,28 @@ import (
 	"strings"
 )
 
-func (j *Run) owningTask(ctx context.Context, f Report) int {
+func (run *Run) owningTask(ctx context.Context, failure Report) int {
 	best, score := -1, -1
-	for i, t := range j.Plan.Tasks {
-		if t.Repo != f.Repo {
+	for i, task := range run.Plan.Tasks {
+		if task.Repo != failure.Repo {
 			continue
 		}
 		points := 0
-		if t.NeedsDesign && (strings.HasPrefix(f.Name, "ui-") || f.Name == "figma-review") {
+		if task.NeedsDesign && (strings.HasPrefix(failure.Name, "ui-") || failure.Name == "figma-review") {
 			points = 2
 		}
-		for _, path := range t.Paths {
-			if len(path) > 1 && strings.Contains(f.Detail, path) {
+		for _, path := range task.Paths {
+			if len(path) > 1 && strings.Contains(failure.Detail, path) {
 				points += 20 + min(len(path), 30)
 			}
 		}
-		if sha := j.TaskCommits[i]; sha != "" {
-			files, e := git(ctx, j.target(t.Repo).Dir, "diff", "--name-only", "-z", sha+"^", sha)
-			if e == nil {
+		if sha := run.TaskCommits[i]; sha != "" {
+			files, err := git(ctx, run.target(task.Repo).Dir, "diff", "--name-only", "-z", sha+"^", sha)
+			if err == nil {
 				paths := strings.Split(strings.TrimSuffix(files, "\x00"), "\x00")
 				matches := 0
 				for _, path := range paths {
-					if len(path) > 1 && strings.Contains(f.Detail, path) {
+					if len(path) > 1 && strings.Contains(failure.Detail, path) {
 						matches++
 					}
 				}
@@ -45,95 +45,95 @@ func (j *Run) owningTask(ctx context.Context, f Report) int {
 	return best
 }
 
-func (j *Run) repair(ctx context.Context, failures []Report) error {
-	groups := make([][]Report, len(j.TaskCommits))
-	for _, f := range failures {
-		owner := j.owningTask(ctx, f)
+func (run *Run) repair(ctx context.Context, failures []Report) error {
+	groups := make([][]Report, len(run.TaskCommits))
+	for _, failure := range failures {
+		owner := run.owningTask(ctx, failure)
 		if owner < 0 {
-			return fmt.Errorf("no assigned worker for %s", f.label())
+			return fmt.Errorf("no assigned worker for %s", failure.label())
 		}
-		groups[owner] = append(groups[owner], f)
+		groups[owner] = append(groups[owner], failure)
 	}
-	j.Round++
+	run.Round++
 	for owner, group := range groups {
 		if len(group) == 0 {
 			continue
 		}
 		role := workerRole(owner)
-		r := j.target(j.Plan.Tasks[owner].Repo)
-		dir, e := r.workerTree(ctx, role, r.Candidate)
-		if e != nil {
-			return e
+		target := run.target(run.Plan.Tasks[owner].Repo)
+		dir, err := target.workerTree(ctx, role, target.Candidate)
+		if err != nil {
+			return err
 		}
-		ids, e := r.implementBesideSiblings(ctx, dir, role, j.Plan.Tasks[owner].Agent, "Correct the following verified problems without weakening tests. Check which issues remain after earlier fixes and add regression coverage.\n"+toJSON(group), j.candidateHeads())
-		if e != nil {
-			return e
+		ids, err := target.implementBesideSiblings(ctx, dir, role, run.Plan.Tasks[owner].Agent, "Correct the following verified problems without weakening tests. Check which issues remain after earlier fixes and add regression coverage.\n"+toJSON(group), run.candidateHeads())
+		if err != nil {
+			return err
 		}
-		next, e := commitWork(ctx, dir, r.Candidate, "Fix verification findings")
-		if e != nil {
-			return e
+		next, err := commitWork(ctx, dir, target.Candidate, "Fix verification findings")
+		if err != nil {
+			return err
 		}
-		r.Candidate = next
-		if e = r.checkpoint(ctx); e != nil {
-			return e
+		target.Candidate = next
+		if err = target.checkpoint(ctx); err != nil {
+			return err
 		}
-		if e = j.acknowledge(ctx, role, ids); e != nil {
-			return e
+		if err = run.acknowledge(ctx, role, ids); err != nil {
+			return err
 		}
-		j.trimWorkers(ctx, false)
+		run.trimWorkers(ctx, false)
 	}
 	return nil
 }
 
-func (r Target) checkRole(name string) string {
-	role := fmt.Sprintf("r%d-%s", r.Round, name)
-	for i, repo := range r.Repositories {
-		if repo.Name == r.Name {
+func (target Target) checkRole(name string) string {
+	role := fmt.Sprintf("r%d-%s", target.Round, name)
+	for i, repo := range target.Repositories {
+		if repo.Name == target.Name {
 			return fmt.Sprintf("%s-%d", role, i+1)
 		}
 	}
 	return role
 }
 
-func (j *Run) runChecks(ctx context.Context) []Report {
+func (run *Run) runChecks(ctx context.Context) []Report {
 	type assignment struct {
 		Target
 		Check
 	}
-	var core, ui []assignment
-	for _, r := range j.targets() {
-		if r.ReadOnly {
+	var coreChecks, uiChecks []assignment
+	for _, target := range run.targets() {
+		if target.ReadOnly {
 			continue
 		}
-		for _, c := range r.plannedChecks() {
-			item := assignment{r, c}
-			if strings.HasPrefix(c.name, "ui-") {
-				ui = append(ui, item)
+		for _, check := range target.plannedChecks() {
+			item := assignment{target, check}
+			if strings.HasPrefix(check.name, "ui-") {
+				uiChecks = append(uiChecks, item)
 			} else {
-				core = append(core, item)
+				coreChecks = append(coreChecks, item)
 			}
 		}
 	}
 	var results []Report
-	for i, group := range [][]assignment{core, ui} {
+	for i, group := range [][]assignment{coreChecks, uiChecks} {
 		batch := make([]Report, len(group))
-		parallel(ctx, len(group), j.Config.MaxParallel, func(k int) { batch[k] = group[k].cachedCheck(ctx, group[k].Check) })
+		parallel(ctx, len(group), run.Config.MaxParallel, func(index int) { batch[index] = group[index].cachedCheck(ctx, group[index].Check) })
 		results = append(results, batch...)
-		for _, r := range batch {
-			if r.Status != "PASS" {
+		for _, report := range batch {
+			if report.Status != "PASS" {
 				return results
 			}
 		}
-		if i == 0 && len(j.Repositories) > 1 && ctx.Err() == nil {
-			combined := j.checkIntegration(ctx)
+		if i == 0 && len(run.Repositories) > 1 && ctx.Err() == nil {
+			combined := run.checkIntegration(ctx)
 			results = append(results, combined)
 			if combined.Status != "PASS" {
 				return results
 			}
 		}
 	}
-	if j.Plan.Design != "" && ctx.Err() == nil {
-		results = append(results, j.designTarget().compareWithFigma(ctx, results))
+	if run.Plan.Design != "" && ctx.Err() == nil {
+		results = append(results, run.designTarget().compareWithFigma(ctx, results))
 	}
 	return results
 }

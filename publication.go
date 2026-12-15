@@ -7,91 +7,91 @@ import (
 	"strings"
 )
 
-func (j *Run) updateBase(ctx context.Context) (bool, error) {
+func (run *Run) updateBase(ctx context.Context) (bool, error) {
 	changed := false
-	for _, r := range j.targets() {
-		updated, e := r.updateBase(ctx)
-		if e != nil {
-			return false, fmt.Errorf("%s%w", r.label(), e)
+	for _, target := range run.targets() {
+		updated, err := target.updateBase(ctx)
+		if err != nil {
+			return false, fmt.Errorf("%s%w", target.label(), err)
 		}
 		changed = changed || updated
 	}
 	if changed {
-		j.BaseUpdates++
+		run.BaseUpdates++
 	}
 	return changed, nil
 }
 
-func (r Target) needsPush(ctx context.Context) (bool, error) {
-	id, e := originID(ctx, r.Dir)
-	if e != nil {
-		return false, e
+func (target Target) needsPush(ctx context.Context) (bool, error) {
+	id, err := originID(ctx, target.Dir)
+	if err != nil {
+		return false, err
 	}
-	if id != r.Origin {
+	if id != target.Origin {
 		return false, errors.New("origin changed, publication stopped")
 	}
-	refs, e := remoteHeads(ctx, r.Dir, "refs/heads/"+r.resultBranch())
-	if e != nil {
-		return false, e
+	refs, err := remoteHeads(ctx, target.Dir, "refs/heads/"+target.resultBranch())
+	if err != nil {
+		return false, err
 	}
-	if refs.branch != r.BaseRef || refs.base != r.Base {
+	if refs.branch != target.BaseRef || refs.base != target.Base {
 		return false, errors.New("default branch advanced after verification, publication stopped")
 	}
-	if r.ReadOnly {
+	if target.ReadOnly {
 		return false, nil
 	}
-	if refs.result == "" && !r.Published {
+	if refs.result == "" && !target.Published {
 		return true, nil
 	}
-	if refs.result != r.Candidate {
+	if refs.result != target.Candidate {
 		return false, errors.New("remote result branch changed, refusing to overwrite")
 	}
 	return false, nil
 }
 
-func (r Target) preflight(ctx context.Context) (string, error) {
-	if r.Candidate == "" || (!r.ReadOnly && r.Saved != r.Candidate) {
+func (target Target) preflight(ctx context.Context) (string, error) {
+	if target.Candidate == "" || (!target.ReadOnly && target.Saved != target.Candidate) {
 		return "", errors.New("missing verified revision")
 	}
-	if !r.ReadOnly {
-		changes, e := git(ctx, r.Dir, "diff", "--name-only", r.Base, r.Candidate)
-		if e != nil {
-			return "", e
+	if !target.ReadOnly {
+		changes, err := git(ctx, target.Dir, "diff", "--name-only", target.Base, target.Candidate)
+		if err != nil {
+			return "", err
 		}
 		if changes == "" {
 			return "", errors.New("no remaining diff against the base")
 		}
-		ref := "refs/heads/" + r.resultBranch()
-		current, e := git(ctx, r.Dir, "for-each-ref", "--format=%(objectname)", ref)
-		if e != nil {
-			return "", e
+		ref := "refs/heads/" + target.resultBranch()
+		current, err := git(ctx, target.Dir, "for-each-ref", "--format=%(objectname)", ref)
+		if err != nil {
+			return "", err
 		}
-		if current != r.Candidate && (current != "" || r.Published) {
+		if current != target.Candidate && (current != "" || target.Published) {
 			return "", errors.New("local result branch changed, refusing to overwrite")
 		}
 	}
-	if r.Config.Local {
+	if target.Config.Local {
 		return "", nil
 	}
-	if _, e := r.needsPush(ctx); e != nil {
-		return "", e
+	if _, err := target.needsPush(ctx); err != nil {
+		return "", err
 	}
-	if r.ReadOnly {
+	if target.ReadOnly {
 		return "", nil
 	}
-	return r.pushRepository(ctx)
+	return target.pushRepository(ctx)
 }
 
-func (j *Run) publish(ctx context.Context) error {
-	if err := j.checkProject(ctx); err != nil {
+func (run *Run) publish(ctx context.Context) error {
+	if err := run.checkProject(ctx); err != nil {
 		return err
 	}
 	names := map[string]string{}
 	destinations := map[string]bool{}
-	for _, r := range j.targets() {
-		name, e := r.preflight(ctx)
-		if e != nil {
-			return fmt.Errorf("%s%w", r.label(), e)
+	for _, target := range run.targets() {
+		name, err := target.preflight(ctx)
+		if err != nil {
+			return fmt.Errorf("%s%w", target.label(), err)
 		}
 		if name != "" {
 			key := strings.ToLower(name)
@@ -99,31 +99,31 @@ func (j *Run) publish(ctx context.Context) error {
 				return errors.New("duplicate GitHub publication target")
 			}
 			destinations[key] = true
-			names[r.Name] = name
+			names[target.Name] = name
 		}
 	}
-	j.Releasing = true
-	if e := j.enterPhase("publishing"); e != nil {
-		return e
+	run.Releasing = true
+	if err := run.enterPhase("publishing"); err != nil {
+		return err
 	}
-	for _, r := range j.targets() {
-		if r.ReadOnly || r.Published {
+	for _, target := range run.targets() {
+		if target.ReadOnly || target.Published {
 			continue
 		}
-		if e := r.publish(ctx, names[r.Name]); e != nil {
-			return fmt.Errorf("%s%w", r.label(), e)
+		if err := target.publish(ctx, names[target.Name]); err != nil {
+			return fmt.Errorf("%s%w", target.label(), err)
 		}
-		r.Published = true
-		if e := saveJSON(j.path("run.json"), j); e != nil {
-			return e
+		target.Published = true
+		if err := saveJSON(run.path("run.json"), run); err != nil {
+			return err
 		}
 	}
-	j.trimWorkers(ctx, true)
-	if err := j.retryDeletes(ctx); err != nil {
+	run.trimWorkers(ctx, true)
+	if err := run.retryDeletes(ctx); err != nil {
 		fmt.Println("Codex cleanup pending:", err)
 	}
-	for _, r := range j.targets() {
-		r.dropPins(ctx)
+	for _, target := range run.targets() {
+		target.dropPins(ctx)
 	}
 	return nil
 }

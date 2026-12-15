@@ -87,29 +87,29 @@ COPYFILE_DISABLE=1 tar -cf - ` + shellQuote(out)
 	source.Stderr = log
 	run := newProcess(ctx, dir, buildShell(host, script)...)
 	run.Stderr = log
-	input, e := source.StdoutPipe()
-	if e != nil {
-		return e
+	input, err := source.StdoutPipe()
+	if err != nil {
+		return err
 	}
 	defer input.Close()
 	run.Stdin = input
-	archive, e := os.CreateTemp(stateDir(), "artifact-*.tar")
-	if e != nil {
-		return e
+	archive, err := os.CreateTemp(stateDir(), "artifact-*.tar")
+	if err != nil {
+		return err
 	}
 	defer os.Remove(archive.Name())
 	defer archive.Close()
 	run.Stdout = archive
-	if e = source.Start(); e != nil {
-		return e
+	if err = source.Start(); err != nil {
+		return err
 	}
 	runErr := run.Run()
 	input.Close()
-	if e = errors.Join(runErr, source.Wait()); e != nil {
-		return fmt.Errorf("build failed: %w", e)
+	if err = errors.Join(runErr, source.Wait()); err != nil {
+		return fmt.Errorf("build failed: %w", err)
 	}
-	if _, e = archive.Seek(0, io.SeekStart); e != nil {
-		return e
+	if _, err = archive.Seek(0, io.SeekStart); err != nil {
+		return err
 	}
 	unpack := newProcess(ctx, dest, "tar", "-xf", "-")
 	unpack.Stdin = archive
@@ -118,75 +118,75 @@ COPYFILE_DISABLE=1 tar -cf - ` + shellQuote(out)
 }
 
 func buildArtifact(ctx context.Context, dir, host string, args []string, out, dest string, log io.Writer) error {
-	if e := os.MkdirAll(stateDir(), 0700); e != nil {
-		return e
+	if err := os.MkdirAll(stateDir(), 0700); err != nil {
+		return err
 	}
-	lock, e := acquireLock(ctx, "builder-"+host)
-	if e != nil {
-		return e
+	lock, err := acquireLock(ctx, "builder-"+host)
+	if err != nil {
+		return err
 	}
 	defer lock.Close()
-	if e = buildAndUnpack(ctx, dir, host, args, out, dest, log); e != nil {
-		return e
+	if err = buildAndUnpack(ctx, dir, host, args, out, dest, log); err != nil {
+		return err
 	}
 	path := filepath.Join(dest, out)
-	resolved, e := filepath.EvalSymlinks(path)
-	if e != nil {
-		return e
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
 	}
-	real, e := filepath.EvalSymlinks(dest)
-	if e != nil || !within(real, resolved) {
+	real, err := filepath.EvalSymlinks(dest)
+	if err != nil || !within(real, resolved) {
 		return errors.New("invalid returned build path")
 	}
 	return nil
 }
 func buildCLI(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("build", flag.ContinueOnError)
+	flags := flag.NewFlagSet("build", flag.ContinueOnError)
 	initial, err := defaultBuildHost()
 	if err != nil {
 		return err
 	}
-	host := fs.String("host", initial, "SSH builder (empty for this machine)")
-	out := fs.String("out", "", "relative output path in the built repository")
-	if e := fs.Parse(args); e != nil {
-		return e
+	host := flags.String("host", initial, "SSH builder (empty for this machine)")
+	out := flags.String("out", "", "relative output path in the built repository")
+	if err := flags.Parse(args); err != nil {
+		return err
 	}
-	dir, e := git(ctx, ".", "rev-parse", "--show-toplevel")
-	if e != nil {
-		return e
+	dir, err := git(ctx, ".", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
 	}
-	head, e := git(ctx, dir, "rev-parse", "HEAD")
-	if e != nil {
-		return e
+	head, err := git(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return err
 	}
-	if e = requirePristine(ctx, dir, head); e != nil {
+	if err = requirePristine(ctx, dir, head); err != nil {
 		return errors.New("kitchen build uses committed HEAD, commit tracked changes first")
 	}
 	base := filepath.Join(stateDir(), "artifacts")
-	if e = os.MkdirAll(base, 0700); e != nil {
-		return e
+	if err = os.MkdirAll(base, 0700); err != nil {
+		return err
 	}
-	dest, e := os.MkdirTemp(base, "build-")
-	if e != nil {
-		return e
+	dest, err := os.MkdirTemp(base, "build-")
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
 	defer cancel()
-	if e = buildArtifact(ctx, dir, *host, fs.Args(), *out, dest, os.Stderr); e != nil {
+	if err = buildArtifact(ctx, dir, *host, flags.Args(), *out, dest, os.Stderr); err != nil {
 		os.RemoveAll(dest)
-		return e
+		return err
 	}
 	fmt.Println(filepath.Join(dest, *out))
 	return nil
 }
 
 func isExpo(dir string) bool {
-	b, e := os.ReadFile(filepath.Join(dir, "package.json"))
-	if e != nil {
+	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
+	if err != nil {
 		return false
 	}
-	var p struct{ Dependencies, DevDependencies map[string]string }
-	return json.Unmarshal(b, &p) == nil && (p.Dependencies["expo"] != "" || p.DevDependencies["expo"] != "")
+	var manifest struct{ Dependencies, DevDependencies map[string]string }
+	return json.Unmarshal(data, &manifest) == nil && (manifest.Dependencies["expo"] != "" || manifest.DevDependencies["expo"] != "")
 }
 
 const expoBuildScript = `set -eu
@@ -214,14 +214,14 @@ mv "$1" Kitchen.app`
 
 const toolchainProbe = "set -e; xcodebuild -version; uname -m; node --version; npm --version; pod --version"
 
-func (j Target) expoSimulatorApp(ctx context.Context, dir string) (string, error) {
-	log, e := os.CreateTemp(j.dir, "expo-*.log")
-	if e != nil {
-		return "", e
+func (target Target) expoSimulatorApp(ctx context.Context, dir string) (string, error) {
+	log, err := os.CreateTemp(target.dir, "expo-*.log")
+	if err != nil {
+		return "", err
 	}
 	defer log.Close()
-	fail := func(e error) (string, error) {
-		return "", fmt.Errorf("Expo simulator build: %w (see %s)", e, log.Name())
+	fail := func(err error) (string, error) {
+		return "", fmt.Errorf("Expo simulator build: %w (see %s)", err, log.Name())
 	}
 	run := func(args ...string) error {
 		cmd := newProcess(ctx, dir, args...)
@@ -230,71 +230,71 @@ func (j Target) expoSimulatorApp(ctx context.Context, dir string) (string, error
 		cmd.Env = append(cmd.Env, "CI=1")
 		return cmd.Run()
 	}
-	if _, e = os.Stat(filepath.Join(dir, "package-lock.json")); e != nil {
+	if _, err = os.Stat(filepath.Join(dir, "package-lock.json")); err != nil {
 		return fail(errors.New("Expo automatic builds require package-lock.json"))
 	}
-	if e = run("npm", "ci", "--no-audit", "--no-fund", "--prefer-offline"); e != nil {
-		return fail(e)
+	if err = run("npm", "ci", "--no-audit", "--no-fund", "--prefer-offline"); err != nil {
+		return fail(err)
 	}
-	fingerprint, e := runCommand(ctx, dir, "npx", "--yes", "@expo/fingerprint@0.22.0", "fingerprint:generate", "--platform", "ios")
-	if e != nil {
-		return fail(e)
+	fingerprint, err := runCommand(ctx, dir, "npx", "--yes", "@expo/fingerprint@0.22.0", "fingerprint:generate", "--platform", "ios")
+	if err != nil {
+		return fail(err)
 	}
-	var fp struct {
+	var parsed struct {
 		Hash    string
 		Sources []json.RawMessage
 	}
-	if json.Unmarshal([]byte(fingerprint), &fp) != nil || fp.Hash == "" || len(fp.Sources) == 0 {
+	if json.Unmarshal([]byte(fingerprint), &parsed) != nil || parsed.Hash == "" || len(parsed.Sources) == 0 {
 		return fail(errors.New("empty or invalid Expo fingerprint, refusing to reuse native binaries"))
 	}
 	var info strings.Builder
-	probe := newProcess(ctx, dir, buildShell(j.Config.BuildHost, toolchainProbe)...)
+	probe := newProcess(ctx, dir, buildShell(target.Config.BuildHost, toolchainProbe)...)
 	probe.Stdout = &info
 	probe.Stderr = log
-	if e = probe.Run(); e != nil {
-		return fail(e)
+	if err = probe.Run(); err != nil {
+		return fail(err)
 	}
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte(toJSON([]string{j.Dir, j.Config.BuildHost, fp.Hash, info.String(), expoBuildScript}))))
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(toJSON([]string{target.Dir, target.Config.BuildHost, parsed.Hash, info.String(), expoBuildScript}))))
 	apps := filepath.Join(stateDir(), "cache", "expo")
-	if e = os.MkdirAll(apps, 0700); e != nil {
-		return fail(e)
+	if err = os.MkdirAll(apps, 0700); err != nil {
+		return fail(err)
 	}
 	base := filepath.Join(apps, key)
-	src := filepath.Join(base, "Kitchen.app")
-	if _, e = os.Stat(filepath.Join(src, "Info.plist")); os.IsNotExist(e) {
+	cachedApp := filepath.Join(base, "Kitchen.app")
+	if _, err = os.Stat(filepath.Join(cachedApp, "Info.plist")); os.IsNotExist(err) {
 		fmt.Println("  Expo · native build", key[:12])
-		staging, e := os.MkdirTemp(apps, "native-")
-		if e != nil {
-			return fail(e)
+		staging, err := os.MkdirTemp(apps, "native-")
+		if err != nil {
+			return fail(err)
 		}
 		defer os.RemoveAll(staging)
-		derivedKey := fmt.Sprintf("%x", sha256.Sum256([]byte(toJSON([]string{j.Dir, j.Config.BuildHost, info.String()}))))
-		if e = buildArtifact(ctx, dir, j.Config.BuildHost, []string{"sh", "-c", expoBuildScript, "native", derivedKey}, "Kitchen.app", staging, log); e != nil {
-			return fail(e)
+		derivedKey := fmt.Sprintf("%x", sha256.Sum256([]byte(toJSON([]string{target.Dir, target.Config.BuildHost, info.String()}))))
+		if err = buildArtifact(ctx, dir, target.Config.BuildHost, []string{"sh", "-c", expoBuildScript, "native", derivedKey}, "Kitchen.app", staging, log); err != nil {
+			return fail(err)
 		}
-		if _, e = os.Stat(filepath.Join(staging, "Kitchen.app", "Info.plist")); e != nil {
-			return fail(e)
+		if _, err = os.Stat(filepath.Join(staging, "Kitchen.app", "Info.plist")); err != nil {
+			return fail(err)
 		}
-		if e = os.Rename(staging, base); e != nil {
-			return fail(e)
+		if err = os.Rename(staging, base); err != nil {
+			return fail(err)
 		}
-	} else if e != nil {
-		return fail(e)
+	} else if err != nil {
+		return fail(err)
 	} else {
 		fmt.Println("  Expo · native cache hit", key[:12])
 	}
-	dest, e := os.MkdirTemp(j.dir, "repacked-")
-	if e != nil {
-		return fail(e)
+	dest, err := os.MkdirTemp(target.dir, "repacked-")
+	if err != nil {
+		return fail(err)
 	}
 	app := filepath.Join(dest, "Kitchen.app")
-	if e = run("npx", "--yes", "@expo/repack-app@0.10.4", "--platform", "ios", "--source-app", src, "--js-bundle-only", "--embed-bundle-assets", "-o", app, "-w", filepath.Join(dest, "stage"), "."); e != nil {
+	if err = run("npx", "--yes", "@expo/repack-app@0.10.4", "--platform", "ios", "--source-app", cachedApp, "--js-bundle-only", "--embed-bundle-assets", "-o", app, "-w", filepath.Join(dest, "stage"), "."); err != nil {
 		os.RemoveAll(dest)
-		return fail(e)
+		return fail(err)
 	}
-	if _, e = os.Stat(filepath.Join(app, "Info.plist")); e != nil {
+	if _, err = os.Stat(filepath.Join(app, "Info.plist")); err != nil {
 		os.RemoveAll(dest)
-		return fail(e)
+		return fail(err)
 	}
 	return app, nil
 }

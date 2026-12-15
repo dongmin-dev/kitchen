@@ -16,48 +16,48 @@ func TestManagedSimulator(t *testing.T) {
 		t.Skip("set KITCHEN_TEST_SIM=1 on a Mac with an iOS runtime")
 	}
 	dir := t.TempDir()
-	j := Run{dir: dir, ID: filepath.Base(dir) + "-test", Repository: Repository{Dir: dir}}
+	run := Run{dir: dir, ID: filepath.Base(dir) + "-test", Repository: Repository{Dir: dir}}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	role, cleanup, e := j.target("").prepareSimulator(ctx, dir)
+	role, cleanup, err := run.target("").prepareSimulator(ctx, dir)
 	if cleanup != nil {
 		defer func() { must(t, cleanup()) }()
 	}
-	must(t, e)
+	must(t, err)
 	if !strings.Contains(role, "--udid") {
 		t.Fatal(role)
 	}
 	must(t, cleanup())
-	if _, e = os.Stat(j.path("simulator.json")); !os.IsNotExist(e) {
-		t.Fatal(e)
+	if _, err = os.Stat(run.path("simulator.json")); !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 }
 
 func screen(t *testing.T) {
 	t.Helper()
-	file := os.Getenv("TRACE") + ".png"
-	f, e := os.Create(file)
-	must(t, e)
-	must(t, png.Encode(f, image.NewRGBA(image.Rect(0, 0, 320, 480))))
-	must(t, f.Close())
+	path := os.Getenv("TRACE") + ".png"
+	file, err := os.Create(path)
+	must(t, err)
+	must(t, png.Encode(file, image.NewRGBA(image.Rect(0, 0, 320, 480))))
+	must(t, file.Close())
 }
 func designRun(t *testing.T, mode string) *Run {
 	t.Helper()
 	fixture(t, mode)
 	screen(t)
-	c, _, e := chefOptions(t.Context(), []string{"--local", "--figma", "--jobs", "2"})
-	must(t, e)
+	config, _, err := chefOptions(t.Context(), []string{"--local", "--figma", "--jobs", "2"})
+	must(t, err)
 	plan := Plan{Title: "Dependent", Acceptance: "verify", Design: "fixture UI", Web: "inspect", Tasks: []Task{
 		{Agent: "codex", Task: "logic"},
 		{Agent: "claude", Task: "UI", After: []int{1}, NeedsDesign: true},
 	}}
-	j, e := createRun(t.Context(), c, Request{"goal", plan})
-	must(t, e)
-	return j
+	run, err := createRun(t.Context(), config, Request{"goal", plan})
+	must(t, err)
+	return run
 }
 func TestFigmaDependencyAndComparison(t *testing.T) {
-	j := designRun(t, "design")
-	must(t, runController(t.Context(), j))
+	run := designRun(t, "design")
+	must(t, runController(t.Context(), run))
 	trace := read(t, os.Getenv("TRACE"))
 	if !strings.Contains(trace, "compared") || !strings.Contains(trace, "worker2 claude") {
 		t.Fatal(trace)
@@ -65,13 +65,13 @@ func TestFigmaDependencyAndComparison(t *testing.T) {
 	if strings.Count(read(t, os.Getenv("TRACE")+".herdr"), "agent start k-designer-") != 1 {
 		t.Fatal("Designer session was not reused")
 	}
-	if _, e := j.readDesign(); e != nil {
-		t.Fatal(e)
+	if _, err := run.readDesign(); err != nil {
+		t.Fatal(err)
 	}
 }
 func TestInvalidFigmaBlocksConsumer(t *testing.T) {
-	j := designRun(t, "bad-design")
-	if runController(t.Context(), j) == nil {
+	run := designRun(t, "bad-design")
+	if runController(t.Context(), run) == nil {
 		t.Fatal("invalid design accepted")
 	}
 	trace := read(t, os.Getenv("TRACE"))
@@ -80,34 +80,34 @@ func TestInvalidFigmaBlocksConsumer(t *testing.T) {
 	}
 }
 func TestPlanValidation(t *testing.T) {
-	j := Run{Config: Config{Workers: "mixed", MaxParallel: 1}}
-	p := Plan{Title: "title", Acceptance: "requirements", Tasks: []Task{{Agent: "claude", Task: "first"}, {Agent: "codex", Task: "second", After: []int{1}}}}
-	must(t, j.setPlan(p))
+	run := Run{Config: Config{Workers: "mixed", MaxParallel: 1}}
+	plan := Plan{Title: "title", Acceptance: "requirements", Tasks: []Task{{Agent: "claude", Task: "first"}, {Agent: "codex", Task: "second", After: []int{1}}}}
+	must(t, run.setPlan(plan))
 	for _, n := range []int{-1, 0, 2, 3} {
-		p.Tasks[1].After = []int{n}
-		if j.setPlan(p) == nil {
+		plan.Tasks[1].After = []int{n}
+		if run.setPlan(plan) == nil {
 			t.Fatal(n)
 		}
 	}
 }
 func TestReuseAndCache(t *testing.T) {
 	fixture(t, "fix")
-	j, e := startRun(t, "--local")
-	must(t, e)
+	run, err := startRun(t, "--local")
+	must(t, err)
 	trace := read(t, os.Getenv("TRACE")+".herdr")
 	if strings.Count(trace, "agent start k-worker-1-") != 1 || strings.Count(trace, "agent prompt k-worker-1-") != 2 {
 		t.Fatal(trace)
 	}
-	check := j.target("").plannedChecks()[0]
-	if r := j.target("").cachedCheck(t.Context(), check); r.Status != "PASS" {
-		t.Fatal(r)
+	check := run.target("").plannedChecks()[0]
+	if report := run.target("").cachedCheck(t.Context(), check); report.Status != "PASS" {
+		t.Fatal(report)
 	}
 	if read(t, os.Getenv("TRACE")+".herdr") != trace {
 		t.Fatal("cache missed")
 	}
-	j.Clarifications = append(j.Clarifications, "new evidence")
-	if r := j.target("").cachedCheck(t.Context(), check); r.Status != "PASS" {
-		t.Fatal(r)
+	run.Clarifications = append(run.Clarifications, "new evidence")
+	if report := run.target("").cachedCheck(t.Context(), check); report.Status != "PASS" {
+		t.Fatal(report)
 	}
 	if read(t, os.Getenv("TRACE")+".herdr") == trace {
 		t.Fatal("stale cache reused")
@@ -115,16 +115,16 @@ func TestReuseAndCache(t *testing.T) {
 }
 func TestAbandonAndPurge(t *testing.T) {
 	fixture(t, "worker-error")
-	j, e := startRun(t, "--local")
-	if e == nil {
+	run, err := startRun(t, "--local")
+	if err == nil {
 		t.Fatal("worker should fail")
 	}
-	if j.cleanup(t.Context(), false, false) == nil {
+	if run.cleanup(t.Context(), false, false) == nil {
 		t.Fatal("discard should be explicit")
 	}
-	must(t, j.cleanup(t.Context(), true, true))
-	if _, e = os.Stat(j.dir); !os.IsNotExist(e) {
-		t.Fatal(e)
+	must(t, run.cleanup(t.Context(), true, true))
+	if _, err = os.Stat(run.dir); !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 	if strings.Count(gitOutput(t, "worktree", "list"), "\n") != 0 || read(t, "README") != "uncommitted" {
 		t.Fatal("cleanup changed unrelated work")
@@ -132,15 +132,15 @@ func TestAbandonAndPurge(t *testing.T) {
 }
 func TestBuildArchive(t *testing.T) {
 	fixture(t, "build")
-	j, e := dispatchTestRun(t, "--local")
-	must(t, e)
+	run, err := dispatchTestRun(t, "--local")
+	must(t, err)
 	dest := t.TempDir()
-	must(t, buildArtifact(t.Context(), j.Dir, "", []string{"sh", "-c", "cp README \"$1\"", "sh", "a 'file"}, "a 'file", dest, os.Stderr))
+	must(t, buildArtifact(t.Context(), run.Dir, "", []string{"sh", "-c", "cp README \"$1\"", "sh", "a 'file"}, "a 'file", dest, os.Stderr))
 	if read(t, filepath.Join(dest, "a 'file")) != "base" {
 		t.Fatal("not the committed version")
 	}
 	for _, bad := range []string{"../outside", "/tmp/test", "-T", "."} {
-		if buildArtifact(t.Context(), j.Dir, "", []string{"true"}, bad, dest, os.Stderr) == nil {
+		if buildArtifact(t.Context(), run.Dir, "", []string{"true"}, bad, dest, os.Stderr) == nil {
 			t.Fatal(bad)
 		}
 	}
@@ -150,8 +150,8 @@ func TestBuildArchive(t *testing.T) {
 }
 
 func TestVisualCorrection(t *testing.T) {
-	j := designRun(t, "visual-fix")
-	must(t, runController(t.Context(), j))
+	run := designRun(t, "visual-fix")
+	must(t, runController(t.Context(), run))
 	trace := read(t, os.Getenv("TRACE")+".herdr")
 	if strings.Count(trace, "agent prompt k-worker-2-") != 2 || strings.Count(trace, "agent start k-worker-2-") != 1 ||
 		strings.Count(read(t, os.Getenv("TRACE")), "compared") != 2 {
@@ -162,18 +162,18 @@ func TestVisualCorrection(t *testing.T) {
 func TestTruncatedScreenshot(t *testing.T) {
 	fixture(t, "screen")
 	screen(t)
-	p := os.Getenv("TRACE") + ".png"
-	must(t, os.Truncate(p, 42))
-	if len(screenshots(filepath.Dir(p))) != 0 {
+	path := os.Getenv("TRACE") + ".png"
+	must(t, os.Truncate(path, 42))
+	if len(screenshots(filepath.Dir(path))) != 0 {
 		t.Fatal("accepted truncated screenshot")
 	}
 }
 
 func TestExpoNativeCache(t *testing.T) {
 	fixture(t, "expo")
-	j, e := dispatchTestRun(t, "--local")
-	must(t, e)
-	j.Config.BuildHost = ""
+	run, err := dispatchTestRun(t, "--local")
+	must(t, err)
+	run.Config.BuildHost = ""
 	must(t, os.WriteFile("package-lock.json", []byte("{}"), 0600))
 	gitOutput(t, "add", "package-lock.json")
 	gitOutput(t, "commit", "-m", "lockfile")
@@ -214,21 +214,21 @@ esac`,
 	} {
 		must(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), tool), []byte("#!/bin/sh\nset -eu\n"+script+"\n"), 0700))
 	}
-	for i, fp := range []string{"a", "a", "b"} {
-		t.Setenv("FP", fp)
+	for i, fingerprint := range []string{"a", "a", "b"} {
+		t.Setenv("FP", fingerprint)
 		content := strings.Repeat("update", i+1)
 		must(t, os.WriteFile("README", []byte(content), 0600))
 		gitOutput(t, "add", "README")
 		gitOutput(t, "commit", "-m", "change")
-		app, e := j.target("").expoSimulatorApp(t.Context(), j.Dir)
-		must(t, e)
-		if read(t, filepath.Join(app, "Info.plist")) != fp+"\n" || read(t, filepath.Join(app, "bundle")) != content {
+		app, err := run.target("").expoSimulatorApp(t.Context(), run.Dir)
+		must(t, err)
+		if read(t, filepath.Join(app, "Info.plist")) != fingerprint+"\n" || read(t, filepath.Join(app, "bundle")) != content {
 			t.Fatal("stale app")
 		}
 	}
 	t.Setenv("FP", "empty")
-	if _, e := j.target("").expoSimulatorApp(t.Context(), j.Dir); e == nil || !strings.Contains(e.Error(), "fingerprint") {
-		t.Fatal("invalid fingerprint accepted", e)
+	if _, err := run.target("").expoSimulatorApp(t.Context(), run.Dir); err == nil || !strings.Contains(err.Error(), "fingerprint") {
+		t.Fatal("invalid fingerprint accepted", err)
 	}
 	builds := strings.Fields(read(t, os.Getenv("TRACE")+".derived"))
 	if len(builds) != 2 || builds[0] != builds[1] || !strings.HasPrefix(builds[0], os.Getenv("HOME")+"/Library/Caches/Kitchen/") {

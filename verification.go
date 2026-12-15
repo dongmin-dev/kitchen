@@ -15,28 +15,28 @@ import (
 	"time"
 )
 
-func (j Target) cachedCheck(ctx context.Context, c Check) Report {
-	if strings.HasPrefix(c.name, "ui-") {
-		return j.runCheck(ctx, c)
+func (target Target) cachedCheck(ctx context.Context, check Check) Report {
+	if strings.HasPrefix(check.name, "ui-") {
+		return target.runCheck(ctx, check)
 	}
-	directions, err := j.chefAnswers("")
+	directions, err := target.chefAnswers("")
 	if err != nil {
-		return Report{Repo: j.Name, Name: c.name, Status: "ERROR", Detail: err.Error()}
+		return Report{Repo: target.Name, Name: check.name, Status: "ERROR", Detail: err.Error()}
 	}
-	key := sha256.Sum256([]byte(toJSON([]any{version, directions, j.Name, j.Base, j.Candidate, j.candidateHeads(), j.Plan, j.Clarifications, j.Config, j.Goal, c.instructions, c.provider, c.name})))
-	path := j.path(fmt.Sprintf("pass-%x.json", key))
-	var r Report
-	if b, e := os.ReadFile(path); e == nil && decodeStrict(b, &r) == nil && r.Repo == j.Name && r.Name == c.name && r.Status == "PASS" && r.Detail != "" {
-		fmt.Println("  ↻", j.label()+c.name, "already passed for", j.Candidate[:8])
-		return r
+	key := sha256.Sum256([]byte(toJSON([]any{version, directions, target.Name, target.Base, target.Candidate, target.candidateHeads(), target.Plan, target.Clarifications, target.Config, target.Goal, check.instructions, check.provider, check.name})))
+	path := target.path(fmt.Sprintf("pass-%x.json", key))
+	var report Report
+	if data, err := os.ReadFile(path); err == nil && decodeStrict(data, &report) == nil && report.Repo == target.Name && report.Name == check.name && report.Status == "PASS" && report.Detail != "" {
+		fmt.Println("  ↻", target.label()+check.name, "already passed for", target.Candidate[:8])
+		return report
 	}
-	r = j.runCheck(ctx, c)
-	if r.Status == "PASS" {
-		if e := saveJSON(path, r); e != nil {
-			fmt.Println("cache:", e)
+	report = target.runCheck(ctx, check)
+	if report.Status == "PASS" {
+		if err := saveJSON(path, report); err != nil {
+			fmt.Println("cache:", err)
 		}
 	}
-	return r
+	return report
 }
 func screenshots(dir string) []string {
 	var paths []string
@@ -49,28 +49,28 @@ func screenshots(dir string) []string {
 			continue
 		}
 		path := filepath.Join(dir, item.Name())
-		f, e := os.Open(path)
-		if e != nil {
+		file, err := os.Open(path)
+		if err != nil {
 			continue
 		}
-		conf, _, e := image.DecodeConfig(f)
-		if e == nil && conf.Width >= 100 && conf.Height >= 100 && int64(conf.Width)*int64(conf.Height) <= 32_000_000 {
-			if _, e = f.Seek(0, 0); e == nil {
-				if _, _, e = image.Decode(f); e == nil {
+		conf, _, err := image.DecodeConfig(file)
+		if err == nil && conf.Width >= 100 && conf.Height >= 100 && int64(conf.Width)*int64(conf.Height) <= 32_000_000 {
+			if _, err = file.Seek(0, 0); err == nil {
+				if _, _, err = image.Decode(file); err == nil {
 					paths = append(paths, path)
 				}
 			}
 		}
-		f.Close()
+		file.Close()
 	}
 	return paths
 }
-func (j Target) compareWithFigma(ctx context.Context, reports []Report) (r Report) {
-	r.Status = "ERROR"
+func (target Target) compareWithFigma(ctx context.Context, reports []Report) (report Report) {
+	report.Status = "ERROR"
 	defer func() {
-		r.Name = "figma-review"
-		if r.Repo == "" {
-			r.Repo = j.Name
+		report.Name = "figma-review"
+		if report.Repo == "" {
+			report.Repo = target.Name
 		}
 	}()
 	var files []string
@@ -89,49 +89,49 @@ func (j Target) compareWithFigma(ctx context.Context, reports []Report) (r Repor
 	if len(files) == 0 {
 		return Report{Status: "BLOCKED", Detail: "no UI evidence to compare"}
 	}
-	dir, e := j.workerTree(ctx, "designer", j.Candidate)
-	if e != nil {
-		r.Detail = e.Error()
+	dir, err := target.workerTree(ctx, "designer", target.Candidate)
+	if err != nil {
+		report.Detail = err.Error()
 		return
 	}
-	prompt := j.brief() + "\nCompare the implementation screenshots with the actual Figma frames via the Figma plugin. Open every PNG/JPEG and fetch a fresh render of each target frame. Check spacing, type, colors, content hierarchy and states. Report concrete differences with frame and screenshot references. Do not modify the design or code. If you cannot view either source report BLOCKED.\nScreenshots: " + toJSON(files) + verdictRules
-	if len(j.Repositories) > 1 {
+	prompt := target.brief() + "\nCompare the implementation screenshots with the actual Figma frames via the Figma plugin. Open every PNG/JPEG and fetch a fresh render of each target frame. Check spacing, type, colors, content hierarchy and states. Report concrete differences with frame and screenshot references. Do not modify the design or code. If you cannot view either source report BLOCKED.\nScreenshots: " + toJSON(files) + verdictRules
+	if len(target.Repositories) > 1 {
 		prompt += "\nScreenshots by repository and platform: " + toJSON(sources) + "\nOn FAIL set repo to the exact repository that needs the UI fix."
 	}
 	var answer Report
-	if e = j.runAgent(ctx, dir, "designer", "claude", "high", prompt, j.projectReportSchema(), &answer); e != nil {
-		r.Detail = e.Error()
+	if err = target.runAgent(ctx, dir, "designer", "claude", "high", prompt, target.projectReportSchema(), &answer); err != nil {
+		report.Detail = err.Error()
 		return
 	}
-	if e = requirePristine(ctx, dir, j.Candidate); e != nil {
-		r.Detail = e.Error()
+	if err = requirePristine(ctx, dir, target.Candidate); err != nil {
+		report.Detail = err.Error()
 		return
 	}
 	if strings.TrimSpace(answer.Detail) == "" {
 		return Report{Status: "ERROR", Detail: "no comparison evidence"}
 	}
-	if len(j.Repositories) == 1 {
-		answer.Repo = j.Name
+	if len(target.Repositories) == 1 {
+		answer.Repo = target.Name
 	}
-	if len(j.Repositories) > 1 && answer.Status == "FAIL" {
-		if r := j.target(answer.Repo); r.Repository == nil || r.journey().Repo == "" {
+	if len(target.Repositories) > 1 && answer.Status == "FAIL" {
+		if target := target.target(answer.Repo); target.Repository == nil || target.journey().Repo == "" {
 			return Report{Status: "BLOCKED", Detail: "Missing or invalid UI repair repository. " + answer.Detail}
 		}
 	}
-	return j.projectVerdict(answer)
+	return target.projectVerdict(answer)
 }
 
 type Device struct{ Name, UDID string }
 
 // The daemon can outlive a simulator.
-func (j *Run) closeDeviceSession(ctx context.Context, d Device) error {
+func (run *Run) closeDeviceSession(ctx context.Context, device Device) error {
 	home, _ := os.UserHomeDir()
-	if _, e := os.Stat(filepath.Join(home, ".agent-device", "sessions", j.ID)); os.IsNotExist(e) {
+	if _, err := os.Stat(filepath.Join(home, ".agent-device", "sessions", run.ID)); os.IsNotExist(err) {
 		return nil
 	}
-	raw, e := runCommand(ctx, j.Dir, "agent-device", "session", "list")
-	if e != nil {
-		return e
+	raw, err := runCommand(ctx, run.Dir, "agent-device", "session", "list")
+	if err != nil {
+		return err
 	}
 	var result struct {
 		Sessions []struct {
@@ -139,51 +139,51 @@ func (j *Run) closeDeviceSession(ctx context.Context, d Device) error {
 			UUID string `json:"device_udid"`
 		}
 	}
-	if e = json.Unmarshal([]byte(raw), &result); e != nil {
-		return e
+	if err = json.Unmarshal([]byte(raw), &result); err != nil {
+		return err
 	}
-	for _, s := range result.Sessions {
-		if s.Name == j.ID && s.UUID == d.UDID {
-			_, e = runCommand(ctx, j.Dir, "agent-device", "close", "--session", j.ID, "--udid", d.UDID)
-			return e
+	for _, session := range result.Sessions {
+		if session.Name == run.ID && session.UUID == device.UDID {
+			_, err = runCommand(ctx, run.Dir, "agent-device", "close", "--session", run.ID, "--udid", device.UDID)
+			return err
 		}
 	}
 	return nil
 }
 
-func (j *Run) removeSimulator(ctx context.Context) error {
-	path := j.path("simulator.json")
-	b, e := os.ReadFile(path)
-	if os.IsNotExist(e) {
+func (run *Run) removeSimulator(ctx context.Context) error {
+	path := run.path("simulator.json")
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
 		return nil
 	}
-	if e != nil {
-		return e
+	if err != nil {
+		return err
 	}
-	var d Device
-	if decodeStrict(b, &d) != nil || d.Name != "Kitchen-"+j.ID || d.UDID == "" {
+	var device Device
+	if decodeStrict(data, &device) != nil || device.Name != "Kitchen-"+run.ID || device.UDID == "" {
 		return errors.New("invalid simulator record")
 	}
-	sessionErr := j.closeDeviceSession(ctx, d)
-	raw, e := runCommand(ctx, j.Dir, "xcrun", "simctl", "list", "devices", "--json")
-	if e != nil {
-		return e
+	sessionErr := run.closeDeviceSession(ctx, device)
+	raw, err := runCommand(ctx, run.Dir, "xcrun", "simctl", "list", "devices", "--json")
+	if err != nil {
+		return err
 	}
 	var list struct{ Devices map[string][]Device }
-	if e = json.Unmarshal([]byte(raw), &list); e != nil || list.Devices == nil {
+	if err = json.Unmarshal([]byte(raw), &list); err != nil || list.Devices == nil {
 		return errors.New("cannot verify simulator ownership")
 	}
 	for _, devices := range list.Devices {
 		for _, item := range devices {
-			if item.UDID != d.UDID {
+			if item.UDID != device.UDID {
 				continue
 			}
-			if item.Name != d.Name {
+			if item.Name != device.Name {
 				return errors.New("refusing to remove a renamed device")
 			}
-			_, _ = runCommand(ctx, j.Dir, "xcrun", "simctl", "shutdown", d.UDID)
-			if _, e = runCommand(ctx, j.Dir, "xcrun", "simctl", "delete", d.UDID); e != nil {
-				return e
+			_, _ = runCommand(ctx, run.Dir, "xcrun", "simctl", "shutdown", device.UDID)
+			if _, err = runCommand(ctx, run.Dir, "xcrun", "simctl", "delete", device.UDID); err != nil {
+				return err
 			}
 		}
 	}
@@ -192,44 +192,44 @@ func (j *Run) removeSimulator(ctx context.Context) error {
 	}
 	return os.Remove(path)
 }
-func (j Target) prepareSimulator(ctx context.Context, dir string) (string, func() error, error) {
-	if e := j.removeSimulator(ctx); e != nil {
-		return "", nil, e
+func (target Target) prepareSimulator(ctx context.Context, dir string) (string, func() error, error) {
+	if err := target.removeSimulator(ctx); err != nil {
+		return "", nil, err
 	}
 	app := ""
 	if isExpo(dir) {
-		var e error
-		app, e = j.expoSimulatorApp(ctx, dir)
-		if e != nil {
-			return "", nil, e
+		var err error
+		app, err = target.expoSimulatorApp(ctx, dir)
+		if err != nil {
+			return "", nil, err
 		}
 	}
 	cleanup := func() error {
-		c, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		bounded, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		var e error
-		if app != "" && filepath.Dir(filepath.Dir(app)) == j.dir && strings.HasPrefix(filepath.Base(filepath.Dir(app)), "repacked-") {
-			e = os.RemoveAll(filepath.Dir(app))
+		var err error
+		if app != "" && filepath.Dir(filepath.Dir(app)) == target.dir && strings.HasPrefix(filepath.Base(filepath.Dir(app)), "repacked-") {
+			err = os.RemoveAll(filepath.Dir(app))
 		}
-		return errors.Join(e, j.removeSimulator(c))
+		return errors.Join(err, target.removeSimulator(bounded))
 	}
-	d := Device{Name: "Kitchen-" + j.ID}
-	id, e := runCommand(ctx, dir, "xcrun", "simctl", "create", d.Name, envOr("KITCHEN_SIM_DEVICE", "iPhone 17"))
-	if e != nil {
-		return "", cleanup, e
+	device := Device{Name: "Kitchen-" + target.ID}
+	id, err := runCommand(ctx, dir, "xcrun", "simctl", "create", device.Name, envOr("KITCHEN_SIM_DEVICE", "iPhone 17"))
+	if err != nil {
+		return "", cleanup, err
 	}
-	d.UDID = id
-	if e = saveJSON(j.path("simulator.json"), d); e != nil {
+	device.UDID = id
+	if err = saveJSON(target.path("simulator.json"), device); err != nil {
 		_, _ = runCommand(context.Background(), dir, "xcrun", "simctl", "delete", id)
-		return "", cleanup, e
+		return "", cleanup, err
 	}
-	if _, e = runCommand(ctx, dir, "xcrun", "simctl", "bootstatus", id, "-b"); e != nil {
-		return "", cleanup, e
+	if _, err = runCommand(ctx, dir, "xcrun", "simctl", "bootstatus", id, "-b"); err != nil {
+		return "", cleanup, err
 	}
-	role := fmt.Sprintf("Kitchen owns the booted simulator %s. Use agent-device with --udid %s --session %s for every interaction. Never create, delete, or operate other devices. Kitchen cleans up.", id, id, j.ID)
+	role := fmt.Sprintf("Kitchen owns the booted simulator %s. Use agent-device with --udid %s --session %s for every interaction. Never create, delete, or operate other devices. Kitchen cleans up.", id, id, target.ID)
 	if app != "" {
-		if _, e = runCommand(ctx, dir, "xcrun", "simctl", "install", id, app); e != nil {
-			return "", cleanup, e
+		if _, err = runCommand(ctx, dir, "xcrun", "simctl", "install", id, app); err != nil {
+			return "", cleanup, err
 		}
 		role += " The current Expo simulator app is installed from " + app + ". Launch by bundle ID from its Info.plist. Do not rebuild."
 	} else {

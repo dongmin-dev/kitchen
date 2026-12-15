@@ -11,13 +11,13 @@ import (
 	"time"
 )
 
-func runInBackground(t *testing.T, j *Run) (context.Context, <-chan error) {
+func runInBackground(t *testing.T, run *Run) (context.Context, <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	done := make(chan error, 1)
 	exited := make(chan struct{})
-	must(t, armWatcher(j))
-	go func() { defer close(exited); done <- runController(ctx, j) }()
+	must(t, armWatcher(run))
+	go func() { defer close(exited); done <- runController(ctx, run) }()
 	t.Cleanup(func() { cancel(); <-exited })
 	return ctx, done
 }
@@ -31,30 +31,30 @@ func until(t *testing.T, ctx context.Context, ready func() bool) {
 	}
 }
 
-func currentDecisions(t *testing.T, j *Run) []Decision {
+func currentDecisions(t *testing.T, run *Run) []Decision {
 	t.Helper()
-	ds, e := j.readDecisions()
-	must(t, e)
-	return ds
+	decisions, err := run.readDecisions()
+	must(t, err)
+	return decisions
 }
 
 func requireWake(t *testing.T, ctx context.Context, expected string) string {
 	t.Helper()
 	var out bytes.Buffer
-	c, cancel := context.WithTimeout(ctx, 6*time.Second)
+	bounded, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	ok, e := watchChef(c, &out, 20*time.Millisecond)
-	must(t, e)
+	ok, err := watchChef(bounded, &out, 20*time.Millisecond)
+	must(t, err)
 	if !ok || !strings.Contains(out.String(), expected) {
 		t.Fatalf("missing %s in %s", expected, out.String())
 	}
 	return out.String()
 }
 
-func prompts(t *testing.T, j *Run, role string) []string {
+func prompts(t *testing.T, run *Run, role string) []string {
 	t.Helper()
-	paths, e := filepath.Glob(j.path("*-" + role + "-*.md"))
-	must(t, e)
+	paths, err := filepath.Glob(run.path("*-" + role + "-*.md"))
+	must(t, err)
 	var result []string
 	for _, path := range paths {
 		result = append(result, read(t, path))
@@ -65,60 +65,60 @@ func prompts(t *testing.T, j *Run, role string) []string {
 func TestDecisionDuringParallelBuild(t *testing.T) {
 	fixture(t, "consult")
 	t.Setenv("KITCHEN_WATCH_KEY", strings.Repeat("a", 32))
-	c, _, e := chefOptions(t.Context(), []string{"--local", "--jobs", "2"})
-	must(t, e)
+	config, _, err := chefOptions(t.Context(), []string{"--local", "--jobs", "2"})
+	must(t, err)
 	plan := Plan{Title: "Decision flow", Acceptance: "verify", Tasks: []Task{
 		{Agent: "claude", Task: "write a"}, {Agent: "codex", Task: "write b"}, {Agent: "claude", Task: "unrelated"},
 		{Agent: "codex", Task: "consumer", After: []int{1}}, {Agent: "claude", Task: "transitive", After: []int{4}},
 	}}
-	j, e := createRun(t.Context(), c, Request{"test", plan})
-	must(t, e)
-	ctx, done := runInBackground(t, j)
+	run, err := createRun(t.Context(), config, Request{"test", plan})
+	must(t, err)
+	ctx, done := runInBackground(t, run)
 	requireWake(t, ctx, "still active")
 	var busy string
 	until(t, ctx, func() bool {
-		fresh, e := loadRun(j.ID)
-		must(t, e)
+		fresh, err := loadRun(run.ID)
+		must(t, err)
 		paths, _ := filepath.Glob(os.Getenv("TRACE") + ".panes/*.busy")
 		if len(paths) != 1 || fresh.TaskCommits[2] == "" {
 			return false
 		}
 		busy = paths[0]
-		return len(prompts(t, j, "worker-2")) > 0
+		return len(prompts(t, run, "worker-2")) > 0
 	})
-	if len(prompts(t, j, "worker-4")) != 0 {
+	if len(prompts(t, run, "worker-4")) != 0 {
 		t.Fatal("dependent ran before answer")
 	}
-	ds := currentDecisions(t, j)
-	if len(ds) != 1 || !ds[0].Notified || ds[0].From != "worker-1" {
-		t.Fatal(ds)
+	decisions := currentDecisions(t, run)
+	if len(decisions) != 1 || !decisions[0].Notified || decisions[0].From != "worker-1" {
+		t.Fatal(decisions)
 	}
-	q := ds[0].ID
-	if ids, e := j.claimUnnotifiedQuestions(ctx); e != nil || len(ids) > 0 {
-		t.Fatal("repeated wake", e, ids)
+	questionID := decisions[0].ID
+	if ids, err := run.claimUnnotifiedQuestions(ctx); err != nil || len(ids) > 0 {
+		t.Fatal("repeated wake", err, ids)
 	}
-	if e = answerQuestion(ctx, j.ID, q, "worker-99", strings.NewReader("bad target")); e == nil {
+	if err = answerQuestion(ctx, run.ID, questionID, "worker-99", strings.NewReader("bad target")); err == nil {
 		t.Fatal("invalid share")
 	}
-	must(t, answerQuestion(ctx, j.ID, q, "worker-2", strings.NewReader("StableIDsOnly")))
-	if e = answerQuestion(ctx, j.ID, q, "", strings.NewReader("overwrite")); e == nil {
+	must(t, answerQuestion(ctx, run.ID, questionID, "worker-2", strings.NewReader("StableIDsOnly")))
+	if err = answerQuestion(ctx, run.ID, questionID, "", strings.NewReader("overwrite")); err == nil {
 		t.Fatal("accepted duplicate")
 	}
-	until(t, ctx, func() bool { fresh, e := loadRun(j.ID); must(t, e); return fresh.TaskCommits[0] != "" })
-	if len(prompts(t, j, "worker-2")) != 1 {
+	until(t, ctx, func() bool { fresh, err := loadRun(run.ID); must(t, err); return fresh.TaskCommits[0] != "" })
+	if len(prompts(t, run, "worker-2")) != 1 {
 		t.Fatal("typed into busy pane")
 	}
 	must(t, os.Remove(busy))
 	must(t, <-done)
 	requireWake(t, ctx, "controller stopped")
-	checkReceipts(t, j, "worker-1", "worker-2", "worker-4", "worker-5")
+	checkReceipts(t, run, "worker-1", "worker-2", "worker-4", "worker-5")
 	for _, role := range []string{"worker-1", "worker-2", "worker-4", "worker-5", "r0-review-codex", "r0-tests"} {
-		p := prompts(t, j, role)
+		p := prompts(t, run, role)
 		if len(p) == 0 || !strings.Contains(p[len(p)-1], "StableIDsOnly") {
 			t.Fatal("missing decision", role)
 		}
 	}
-	if strings.Contains(prompts(t, j, "worker-3")[0], "StableIDsOnly") {
+	if strings.Contains(prompts(t, run, "worker-3")[0], "StableIDsOnly") {
 		t.Fatal("unrelated disclosure")
 	}
 	trace := read(t, os.Getenv("TRACE")+".herdr")
@@ -127,7 +127,7 @@ func TestDecisionDuringParallelBuild(t *testing.T) {
 			t.Fatal("session not reused", role)
 		}
 	}
-	if len(openPanels(j)) != 0 {
+	if len(openPanels(run)) != 0 {
 		t.Fatal("panel leak")
 	}
 }
@@ -135,24 +135,24 @@ func TestDecisionDuringParallelBuild(t *testing.T) {
 func TestTwoQuestionsOneSlot(t *testing.T) {
 	fixture(t, "pair")
 	t.Setenv("KITCHEN_WATCH_KEY", strings.Repeat("c", 32))
-	j, e := dispatchTestRun(t, "--local", "--jobs", "1")
-	must(t, e)
-	ctx, done := runInBackground(t, j)
-	until(t, ctx, func() bool { return len(currentDecisions(t, j)) == 2 })
-	ds := currentDecisions(t, j)
+	run, err := dispatchTestRun(t, "--local", "--jobs", "1")
+	must(t, err)
+	ctx, done := runInBackground(t, run)
+	until(t, ctx, func() bool { return len(currentDecisions(t, run)) == 2 })
+	decisions := currentDecisions(t, run)
 	wake := requireWake(t, ctx, "still active")
-	if !strings.Contains(wake, ds[0].ID) || !strings.Contains(wake, ds[1].ID) {
+	if !strings.Contains(wake, decisions[0].ID) || !strings.Contains(wake, decisions[1].ID) {
 		t.Fatal(wake)
 	}
 	for i := 1; i >= 0; i-- {
-		d := ds[i]
-		must(t, answerQuestion(ctx, j.ID, d.ID, "", strings.NewReader("decision-"+d.From)))
+		decision := decisions[i]
+		must(t, answerQuestion(ctx, run.ID, decision.ID, "", strings.NewReader("decision-"+decision.From)))
 	}
 	must(t, <-done)
-	for _, d := range ds {
-		p := prompts(t, j, d.From)
-		if len(p) != 2 || !strings.Contains(p[1], "decision-"+d.From) || strings.Count(p[1], "decision-worker-") != 1 {
-			t.Fatal("misrouted", d)
+	for _, decision := range decisions {
+		p := prompts(t, run, decision.From)
+		if len(p) != 2 || !strings.Contains(p[1], "decision-"+decision.From) || strings.Count(p[1], "decision-worker-") != 1 {
+			t.Fatal("misrouted", decision)
 		}
 	}
 	requireWake(t, ctx, "controller stopped")
@@ -161,47 +161,47 @@ func TestTwoQuestionsOneSlot(t *testing.T) {
 func TestDecisionStopResume(t *testing.T) {
 	fixture(t, "pause")
 	t.Setenv("KITCHEN_WATCH_KEY", strings.Repeat("d", 32))
-	j, e := dispatchTestRun(t, "--local")
-	must(t, e)
-	ctx, done := runInBackground(t, j)
+	run, err := dispatchTestRun(t, "--local")
+	must(t, err)
+	ctx, done := runInBackground(t, run)
 	until(t, ctx, func() bool {
-		fresh, e := loadRun(j.ID)
-		must(t, e)
-		return len(currentDecisions(t, j)) == 1 && fresh.TaskCommits[1] != ""
+		fresh, err := loadRun(run.ID)
+		must(t, err)
+		return len(currentDecisions(t, run)) == 1 && fresh.TaskCommits[1] != ""
 	})
-	must(t, cli(ctx, []string{"stop", j.ID}))
+	must(t, cli(ctx, []string{"stop", run.ID}))
 	if <-done == nil {
 		t.Fatal("expected interrupted")
 	}
-	old := currentDecisions(t, j)[0]
+	old := currentDecisions(t, run)[0]
 	if old.Closed == "" {
 		t.Fatal("orphaned question")
 	}
-	_, done = runInBackground(t, j)
-	until(t, ctx, func() bool { return len(currentDecisions(t, j)) == 2 })
-	next := currentDecisions(t, j)[1]
-	if answerQuestion(ctx, j.ID, old.ID, "", strings.NewReader("old")) == nil {
+	_, done = runInBackground(t, run)
+	until(t, ctx, func() bool { return len(currentDecisions(t, run)) == 2 })
+	next := currentDecisions(t, run)[1]
+	if answerQuestion(ctx, run.ID, old.ID, "", strings.NewReader("old")) == nil {
 		t.Fatal("stale reply")
 	}
-	must(t, answerQuestion(ctx, j.ID, next.ID, "", strings.NewReader("continue")))
+	must(t, answerQuestion(ctx, run.ID, next.ID, "", strings.NewReader("continue")))
 	must(t, <-done)
-	if len(prompts(t, j, "worker-2")) != 1 {
+	if len(prompts(t, run, "worker-2")) != 1 {
 		t.Fatal("duplicated completed work")
 	}
 }
 
 func TestDesignDecision(t *testing.T) {
-	j := designRun(t, "askdesign")
+	run := designRun(t, "askdesign")
 	t.Setenv("KITCHEN_WATCH_KEY", strings.Repeat("e", 32))
-	ctx, done := runInBackground(t, j)
+	ctx, done := runInBackground(t, run)
 	requireWake(t, ctx, "still active")
-	d := currentDecisions(t, j)[0]
-	must(t, answerQuestion(ctx, j.ID, d.ID, "", strings.NewReader("KeepDarkMode")))
+	decision := currentDecisions(t, run)[0]
+	must(t, answerQuestion(ctx, run.ID, decision.ID, "", strings.NewReader("KeepDarkMode")))
 	must(t, <-done)
-	if got := currentDecisions(t, j)[0].Recipients; !slices.Equal(got, []string{"designer", "worker-2"}) {
+	if got := currentDecisions(t, run)[0].Recipients; !slices.Equal(got, []string{"designer", "worker-2"}) {
 		t.Fatal(got)
 	}
-	if !strings.Contains(prompts(t, j, "worker-2")[0], "KeepDarkMode") {
+	if !strings.Contains(prompts(t, run, "worker-2")[0], "KeepDarkMode") {
 		t.Fatal("design not propagated")
 	}
 }
@@ -209,21 +209,21 @@ func TestDesignDecision(t *testing.T) {
 func TestDecisionScopeAndDuplicateReplies(t *testing.T) {
 	fixture(t, "pair")
 	t.Setenv("KITCHEN_WATCH_KEY", strings.Repeat("b", 32))
-	j, e := dispatchTestRun(t, "--local")
-	must(t, e)
-	lock, e := j.lock()
-	must(t, e)
+	run, err := dispatchTestRun(t, "--local")
+	must(t, err)
+	lock, err := run.lock()
+	must(t, err)
 	defer lock.Close()
-	must(t, j.enterPhase("implementing"))
-	must(t, armWatcher(j))
+	must(t, run.enterPhase("implementing"))
+	must(t, armWatcher(run))
 	now := time.Now()
-	ds := []Decision{
+	decisions := []Decision{
 		{ID: "expired", From: "worker-1", Question: "why", Deadline: now.Add(-time.Second)},
 		{ID: "live", From: "worker-1", Question: "what", Deadline: now.Add(time.Minute)},
 	}
-	must(t, saveJSON(j.path("decisions.json"), ds))
-	answer := func(id, txt string) error {
-		return answerQuestion(t.Context(), j.ID, id, "all", strings.NewReader(txt))
+	must(t, saveJSON(run.path("decisions.json"), decisions))
+	answer := func(id, text string) error {
+		return answerQuestion(t.Context(), run.ID, id, "all", strings.NewReader(text))
 	}
 	for _, id := range []string{"expired", "wrong"} {
 		if answer(id, "no") == nil {
@@ -235,28 +235,28 @@ func TestDecisionScopeAndDuplicateReplies(t *testing.T) {
 		t.Fatal("other Chef accepted")
 	}
 	t.Setenv("KITCHEN_WATCH_KEY", strings.Repeat("b", 32))
-	r := make(chan error, 2)
+	replies := make(chan error, 2)
 	for _, s := range []string{"one", "two"} {
-		go func() { r <- answer("live", s) }()
+		go func() { replies <- answer("live", s) }()
 	}
-	if (<-r == nil) == (<-r == nil) {
+	if (<-replies == nil) == (<-replies == nil) {
 		t.Fatal("only one answer may commit")
 	}
-	ds = currentDecisions(t, j)
-	if ds[0].Answer != "" || ds[1].Answer == "" || len(ds[1].Recipients) != 2 {
-		t.Fatal(ds)
+	decisions = currentDecisions(t, run)
+	if decisions[0].Answer != "" || decisions[1].Answer == "" || len(decisions[1].Recipients) != 2 {
+		t.Fatal(decisions)
 	}
 }
 
 func TestDecisionTimeoutReleasesSlot(t *testing.T) {
 	fixture(t, "")
-	j, e := dispatchTestRun(t, "--local")
-	must(t, e)
-	j.Config.TimeoutMinutes = 0
-	j.workerSlots = make(chan struct{}, 1)
-	j.workerSlots <- struct{}{}
-	err := j.askChef(t.Context(), "worker-1", "Which shape?")
-	if err == nil || len(j.workerSlots) != 1 || currentDecisions(t, j)[0].pending() {
-		t.Fatal("timeout was not closed", err)
+	run, err := dispatchTestRun(t, "--local")
+	must(t, err)
+	run.Config.TimeoutMinutes = 0
+	run.workerSlots = make(chan struct{}, 1)
+	run.workerSlots <- struct{}{}
+	timeout := run.askChef(t.Context(), "worker-1", "Which shape?")
+	if timeout == nil || len(run.workerSlots) != 1 || currentDecisions(t, run)[0].pending() {
+		t.Fatal("timeout was not closed", timeout)
 	}
 }

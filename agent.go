@@ -47,11 +47,11 @@ type Report struct {
 	Detail   string `json:"detail"`
 }
 
-func (r Report) label() string {
-	if r.Repo != "" {
-		return "[" + r.Repo + "] " + r.Name
+func (report Report) label() string {
+	if report.Repo != "" {
+		return "[" + report.Repo + "] " + report.Name
 	}
-	return r.Name
+	return report.Name
 }
 
 const planSchema = `{"type":"object","additionalProperties":false,"required":["title","tasks","acceptance","web","ios","macos"],"properties":{
@@ -65,14 +65,14 @@ const verdictRules = `
 Return PASS only with concrete evidence that your entire assigned check passed. FAIL means a reproducible product defect or missing requirement, with steps and expected vs actual result. BLOCKED means an environmental obstacle such as access, permissions, missing runtime or network. ERROR means tool failure. SKIPPED is never a pass. Be precise and succinct in detail. Include commands and test counts or screenshots where applicable. Do not edit product code, tests or Git history.
 `
 
-func toJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
-func decodeStrict(b []byte, v any) error {
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if e := d.Decode(v); e != nil {
-		return e
+func toJSON(value any) string { data, _ := json.Marshal(value); return string(data) }
+func decodeStrict(data []byte, value any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(value); err != nil {
+		return err
 	}
-	if e := d.Decode(new(any)); e != io.EOF {
+	if err := decoder.Decode(new(any)); err != io.EOF {
 		return errors.New("unexpected trailing response")
 	}
 	return nil
@@ -84,100 +84,100 @@ func newProcess(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		e := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if e == syscall.ESRCH {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if err == syscall.ESRCH {
 			return os.ErrProcessDone
 		}
-		return e
+		return err
 	}
 	cmd.WaitDelay = 3 * time.Second
 	return cmd
 }
 
-func (p *Plan) designOnly() bool {
-	return p != nil && p.Tasks != nil && len(p.Tasks) == 0 && strings.TrimSpace(p.Design) != ""
+func (plan *Plan) designOnly() bool {
+	return plan != nil && plan.Tasks != nil && len(plan.Tasks) == 0 && strings.TrimSpace(plan.Design) != ""
 }
 
-func (j *Run) setPlan(p Plan) error {
-	if len(p.Tasks) > 32 || strings.TrimSpace(p.Acceptance) == "" || strings.TrimSpace(p.Title) == "" || strings.ContainsAny(p.Title, "\r\n") {
+func (run *Run) setPlan(plan Plan) error {
+	if len(plan.Tasks) > 32 || strings.TrimSpace(plan.Acceptance) == "" || strings.TrimSpace(plan.Title) == "" || strings.ContainsAny(plan.Title, "\r\n") {
 		return errors.New("invalid plan size, title or acceptance criteria")
 	}
-	p.Design = strings.TrimSpace(p.Design)
-	if len(p.Tasks) == 0 {
-		if !p.designOnly() {
+	plan.Design = strings.TrimSpace(plan.Design)
+	if len(plan.Tasks) == 0 {
+		if !plan.designOnly() {
 			return errors.New("supply implementation tasks or an explicit tasks: [] with a Figma design brief")
 		}
-		if len(p.ReadOnly) > 0 || len(p.Journeys) > 0 || strings.TrimSpace(p.Web+p.IOS+p.Mac+j.Config.RequiredUI+j.Config.TestCommand) != "" {
+		if len(plan.ReadOnly) > 0 || len(plan.Journeys) > 0 || strings.TrimSpace(plan.Web+plan.IOS+plan.Mac+run.Config.RequiredUI+run.Config.TestCommand) != "" {
 			return errors.New("Figma-only runs take context in plan.design and cannot include repository references, app journeys, --ui or --test")
 		}
-		j.Plan = &p
-		j.TaskCommits = []string{}
+		run.Plan = &plan
+		run.TaskCommits = []string{}
 		return nil
 	}
-	if j.Config.RequireFigma && p.Design == "" {
+	if run.Config.RequireFigma && plan.Design == "" {
 		return errors.New("Figma is required: supply plan.design and mark the UI tasks needs_design")
 	}
 	designConsumer := false
-	for i, t := range p.Tasks {
-		for _, path := range t.Paths {
+	for i, task := range plan.Tasks {
+		for _, path := range task.Paths {
 			if !validOwnedPath(path) {
 				return errors.New("task paths must be relative")
 			}
 		}
-		for _, dep := range t.After {
-			if dep < 1 || dep > i {
+		for _, dependency := range task.After {
+			if dependency < 1 || dependency > i {
 				return fmt.Errorf("task %d must depend on earlier 1-based tasks", i+1)
 			}
 		}
-		if t.NeedsDesign {
+		if task.NeedsDesign {
 			designConsumer = true
-			if p.Design == "" {
+			if plan.Design == "" {
 				return errors.New("missing design brief")
 			}
 		}
-		if (t.Agent != "claude" && t.Agent != "codex") || strings.TrimSpace(t.Task) == "" {
+		if (task.Agent != "claude" && task.Agent != "codex") || strings.TrimSpace(task.Task) == "" {
 			return errors.New("invalid task")
 		}
-		if j.Config.Workers != "mixed" {
-			p.Tasks[i].Agent = j.Config.Workers
+		if run.Config.Workers != "mixed" {
+			plan.Tasks[i].Agent = run.Config.Workers
 		}
 	}
-	if p.Design != "" && !designConsumer {
+	if plan.Design != "" && !designConsumer {
 		return errors.New("identify the UI task with needs_design=true")
 	}
-	if p.Design != "" && len(p.Journeys) == 0 && strings.TrimSpace(p.Web+p.IOS+p.Mac+j.Config.RequiredUI) == "" {
+	if plan.Design != "" && len(plan.Journeys) == 0 && strings.TrimSpace(plan.Web+plan.IOS+plan.Mac+run.Config.RequiredUI) == "" {
 		return errors.New("Figma requires UI checks for visual comparison")
 	}
-	if err := j.assignJourneys(&p); err != nil {
+	if err := run.assignJourneys(&plan); err != nil {
 		return err
 	}
-	j.Plan = &p
-	j.TaskCommits = make([]string, len(p.Tasks))
+	run.Plan = &plan
+	run.TaskCommits = make([]string, len(plan.Tasks))
 	return nil
 }
-func otherProvider(a string) string {
-	if a == "claude" {
+func otherProvider(provider string) string {
+	if provider == "claude" {
 		return "codex"
 	}
 	return "claude"
 }
-func (j *Run) brief() string {
+func (run *Run) brief() string {
 	extra := ""
-	if d, e := j.readDesign(); e == nil {
-		extra = "Figma handoff: " + toJSON(d) + "\n"
+	if design, err := run.readDesign(); err == nil {
+		extra = "Figma handoff: " + toJSON(design) + "\n"
 	}
-	return extra + "Goal: " + j.Goal + "\nPlan: " + toJSON(j.Plan) + "\nOrchestrator clarifications: " + toJSON(j.Clarifications) + "\n"
+	return extra + "Goal: " + run.Goal + "\nPlan: " + toJSON(run.Plan) + "\nOrchestrator clarifications: " + toJSON(run.Clarifications) + "\n"
 }
-func (j *Run) implement(ctx context.Context, dir, name, provider, assignment string, peers map[string]string) ([]string, error) {
-	prompt := j.brief() + assignment + `
+func (run *Run) implement(ctx context.Context, dir, name, provider, assignment string, peers map[string]string) ([]string, error) {
+	prompt := run.brief() + assignment + `
 Implement the assignment now, including tests. Leave changes uncommitted in this worktree. Do not add secrets or build outputs. The controller stages non-ignored changes. Return PASS with a summary when ready, BLOCKED for missing prerequisites, ERROR for tool failure, or FAIL if incomplete.`
-	var r Report
-	applied, e := j.runAgentBesideSiblings(ctx, dir, name, provider, "high", prompt, reportSchema, &r, peers)
-	if e != nil {
-		return nil, e
+	var report Report
+	applied, err := run.runAgentBesideSiblings(ctx, dir, name, provider, "high", prompt, reportSchema, &report, peers)
+	if err != nil {
+		return nil, err
 	}
-	if r.Status != "PASS" || strings.TrimSpace(r.Detail) == "" {
-		return nil, fmt.Errorf("%s: %s %s", name, r.Status, r.Detail)
+	if report.Status != "PASS" || strings.TrimSpace(report.Detail) == "" {
+		return nil, fmt.Errorf("%s: %s %s", name, report.Status, report.Detail)
 	}
 	return applied, nil
 }

@@ -8,75 +8,75 @@ import (
 	"path/filepath"
 )
 
-func (j *Run) treeGroup(dir string) string {
-	trees := j.path("trees")
+func (run *Run) treeGroup(dir string) string {
+	trees := run.path("trees")
 	if dir == "" || filepath.Clean(dir) != dir {
 		return ""
 	}
 	if filepath.Dir(dir) == trees {
 		return dir
 	}
-	if len(j.Repositories) > 0 && filepath.Dir(filepath.Dir(dir)) == trees && j.target(filepath.Base(dir)).Repository != nil {
+	if len(run.Repositories) > 0 && filepath.Dir(filepath.Dir(dir)) == trees && run.target(filepath.Base(dir)).Repository != nil {
 		return filepath.Dir(dir)
 	}
 	return ""
 }
 
-func (r Target) owns(dir string) bool {
-	group := r.treeGroup(dir)
-	return group != "" && filepath.Join(group, r.Name) == dir
+func (target Target) owns(dir string) bool {
+	group := target.treeGroup(dir)
+	return group != "" && filepath.Join(group, target.Name) == dir
 }
 
-func (r Target) removeTree(ctx context.Context, dir string, discard bool) error {
-	if !r.owns(dir) {
+func (target Target) removeTree(ctx context.Context, dir string, discard bool) error {
+	if !target.owns(dir) {
 		return fmt.Errorf("invalid checkout %q", dir)
 	}
-	if _, e := os.Lstat(filepath.Join(dir, ".git")); os.IsNotExist(e) {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); os.IsNotExist(err) {
 		if err := os.Remove(dir); !os.IsNotExist(err) {
 			return err
 		}
 		return nil
-	} else if e != nil {
-		return e
+	} else if err != nil {
+		return err
 	}
 	args := []string{"remove"}
 	if discard {
 		args = append(args, "--force")
-	} else if _, e := git(ctx, dir, "symbolic-ref", "-q", "HEAD"); e == nil {
+	} else if _, err := git(ctx, dir, "symbolic-ref", "-q", "HEAD"); err == nil {
 		return fmt.Errorf("checkout is on a named branch: %s", dir)
 	}
-	return r.gitWorktree(ctx, append(args, dir)...)
+	return target.gitWorktree(ctx, append(args, dir)...)
 }
 
-func (j *Run) removeTreeGroup(ctx context.Context, dir string, discard bool) error {
-	if dir == "" || filepath.Dir(dir) != j.path("trees") {
+func (run *Run) removeTreeGroup(ctx context.Context, dir string, discard bool) error {
+	if dir == "" || filepath.Dir(dir) != run.path("trees") {
 		return errors.New("invalid checkout group")
 	}
-	if j.Plan.designOnly() {
-		if dir != j.designDir() {
+	if run.Plan.designOnly() {
+		if dir != run.designDir() {
 			return errors.New("unexpected Figma workspace")
 		}
 		return os.RemoveAll(dir)
 	}
-	if len(j.Repositories) == 0 {
-		return j.target("").removeTree(ctx, dir, discard)
+	if len(run.Repositories) == 0 {
+		return run.target("").removeTree(ctx, dir, discard)
 	}
-	items, e := os.ReadDir(dir)
-	if os.IsNotExist(e) {
+	items, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
 		return nil
 	}
-	if e != nil {
-		return e
+	if err != nil {
+		return err
 	}
 	var errs []error
 	for _, item := range items {
-		r := j.target(item.Name())
-		if r.Repository == nil || !item.IsDir() {
+		target := run.target(item.Name())
+		if target.Repository == nil || !item.IsDir() {
 			errs = append(errs, fmt.Errorf("unexpected file in checkout group %q: %q", dir, item.Name()))
 			continue
 		}
-		if e := r.removeTree(ctx, filepath.Join(dir, r.Name), discard); e != nil {
-			errs = append(errs, e)
+		if err := target.removeTree(ctx, filepath.Join(dir, target.Name), discard); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	if len(errs) > 0 {
@@ -85,33 +85,33 @@ func (j *Run) removeTreeGroup(ctx context.Context, dir string, discard bool) err
 	return os.Remove(dir)
 }
 
-func (j *Run) candidateHeads() map[string]string {
+func (run *Run) candidateHeads() map[string]string {
 	heads := map[string]string{}
-	for _, r := range j.Repositories {
-		heads[r.Name] = r.Candidate
+	for _, repo := range run.Repositories {
+		heads[repo.Name] = repo.Candidate
 	}
 	return heads
 }
 
-func (j *Run) placeSiblings(ctx context.Context, group, owner string, heads map[string]string) error {
-	if len(j.Repositories) == 0 {
+func (run *Run) placeSiblings(ctx context.Context, group, owner string, heads map[string]string) error {
+	if len(run.Repositories) == 0 {
 		return nil
 	}
-	if filepath.Dir(group) != j.path("trees") {
+	if filepath.Dir(group) != run.path("trees") {
 		return errors.New("invalid workspace")
 	}
-	for _, r := range j.targets() {
-		if r.Name == owner {
+	for _, target := range run.targets() {
+		if target.Name == owner {
 			continue
 		}
-		path := filepath.Join(group, r.Name)
-		sha := heads[r.Name]
+		path := filepath.Join(group, target.Name)
+		sha := heads[target.Name]
 		if _, err := os.Lstat(path); err == nil {
 			if sha != "" && requirePristine(ctx, path, sha) == nil {
 				continue
 			}
-			if e := r.removeTree(ctx, path, false); e != nil {
-				return e
+			if err := target.removeTree(ctx, path, false); err != nil {
+				return err
 			}
 		} else if !os.IsNotExist(err) {
 			return err
@@ -119,29 +119,29 @@ func (j *Run) placeSiblings(ctx context.Context, group, owner string, heads map[
 		if sha == "" {
 			continue
 		}
-		if e := r.gitWorktree(ctx, "add", "--detach", path, sha); e != nil {
-			return e
+		if err := target.gitWorktree(ctx, "add", "--detach", path, sha); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func (j *Run) verifySiblings(ctx context.Context, group, owner string, heads map[string]string) error {
+func (run *Run) verifySiblings(ctx context.Context, group, owner string, heads map[string]string) error {
 	for name, sha := range heads {
 		if name == owner {
 			continue
 		}
-		if j.target(name).Repository == nil || name == "" {
+		if run.target(name).Repository == nil || name == "" {
 			return fmt.Errorf("invalid reference %q", name)
 		}
 		dir := filepath.Join(group, name)
-		if e := requirePristine(ctx, dir, sha); e != nil {
-			return fmt.Errorf("reference %q: %w", name, e)
+		if err := requirePristine(ctx, dir, sha); err != nil {
+			return fmt.Errorf("reference %q: %w", name, err)
 		}
 		if owner != "" {
-			changes, e := git(ctx, dir, "status", "--porcelain")
-			if e != nil {
-				return e
+			changes, err := git(ctx, dir, "status", "--porcelain")
+			if err != nil {
+				return err
 			}
 			if changes != "" {
 				return fmt.Errorf("unexpected changes in reference %q", name)
@@ -151,98 +151,98 @@ func (j *Run) verifySiblings(ctx context.Context, group, owner string, heads map
 	return nil
 }
 
-func (r Target) scopeNote(heads map[string]string) string {
-	if r.Name == "" {
+func (target Target) scopeNote(heads map[string]string) string {
+	if target.Name == "" {
 		return ""
 	}
 	names := []string{}
-	for _, repo := range r.Repositories {
-		if repo.Name != r.Name && heads[repo.Name] != "" {
+	for _, repo := range target.Repositories {
+		if repo.Name != target.Name && heads[repo.Name] != "" {
 			names = append(names, "../"+repo.Name)
 		}
 	}
-	return fmt.Sprintf("Assigned repository: %s. Paths in your task are relative to this checkout. Available read-only sibling checkouts: %s. Use only these committed snapshots for cross-repository references. Never edit them or seek out the user's working copies.\n", toJSON(r.Name), toJSON(names))
+	return fmt.Sprintf("Assigned repository: %s. Paths in your task are relative to this checkout. Available read-only sibling checkouts: %s. Use only these committed snapshots for cross-repository references. Never edit them or seek out the user's working copies.\n", toJSON(target.Name), toJSON(names))
 }
 
-func (r Target) implementBesideSiblings(ctx context.Context, dir, role, agent, assignment string, heads map[string]string) ([]string, error) {
+func (target Target) implementBesideSiblings(ctx context.Context, dir, role, agent, assignment string, heads map[string]string) ([]string, error) {
 	group := filepath.Dir(dir)
-	if err := r.placeSiblings(ctx, group, r.Name, heads); err != nil {
+	if err := target.placeSiblings(ctx, group, target.Name, heads); err != nil {
 		return nil, err
 	}
-	ids, err := r.implement(ctx, dir, role, agent, r.scopeNote(heads)+assignment, heads)
+	ids, err := target.implement(ctx, dir, role, agent, target.scopeNote(heads)+assignment, heads)
 	if err != nil {
 		return nil, err
 	}
-	return ids, r.verifySiblings(ctx, group, r.Name, heads)
+	return ids, target.verifySiblings(ctx, group, target.Name, heads)
 }
 
-func (j *Run) taskInputs(i int) map[string][]string {
-	ancestors := make([]uint32, len(j.TaskCommits))
-	for n, t := range j.Plan.Tasks {
-		for _, k := range t.After {
-			ancestors[n] |= ancestors[k-1] | (1 << (k - 1))
+func (run *Run) taskInputs(task int) map[string][]string {
+	ancestors := make([]uint32, len(run.TaskCommits))
+	for index, task := range run.Plan.Tasks {
+		for _, earlier := range task.After {
+			ancestors[index] |= ancestors[earlier-1] | (1 << (earlier - 1))
 		}
 	}
 	required := ^uint32(0)
-	if i >= 0 {
-		required = ancestors[i]
+	if task >= 0 {
+		required = ancestors[task]
 	}
 	included := map[string]uint32{}
-	for n, t := range j.Plan.Tasks {
-		if required&(1<<n) != 0 {
-			included[t.Repo] |= ancestors[n]
+	for index, task := range run.Plan.Tasks {
+		if required&(1<<index) != 0 {
+			included[task.Repo] |= ancestors[index]
 		}
 	}
 	inputs := map[string][]string{}
-	for n, t := range j.Plan.Tasks {
-		if (required&^included[t.Repo])&(1<<n) != 0 {
-			inputs[t.Repo] = append(inputs[t.Repo], j.TaskCommits[n])
+	for index, task := range run.Plan.Tasks {
+		if (required&^included[task.Repo])&(1<<index) != 0 {
+			inputs[task.Repo] = append(inputs[task.Repo], run.TaskCommits[index])
 		}
 	}
 	return inputs
 }
 
-func (r Target) siblingHeads(ctx context.Context, inputs map[string][]string) (map[string]string, error) {
+func (target Target) siblingHeads(ctx context.Context, inputs map[string][]string) (map[string]string, error) {
 	heads := map[string]string{}
-	for _, peer := range r.targets() {
+	for _, peer := range target.targets() {
 		if peer.ReadOnly {
 			heads[peer.Name] = peer.Base
 			continue
 		}
 		commits := inputs[peer.Name]
-		if peer.Name == r.Name || len(commits) == 0 {
+		if peer.Name == target.Name || len(commits) == 0 {
 			continue
 		}
-		sha, e := peer.mergeCommits(ctx, commits)
-		if e != nil {
-			return nil, fmt.Errorf("%s%w", peer.label(), e)
+		sha, err := peer.mergeCommits(ctx, commits)
+		if err != nil {
+			return nil, fmt.Errorf("%s%w", peer.label(), err)
 		}
 		heads[peer.Name] = sha
 	}
 	return heads, nil
 }
 
-func (j *Run) integrate(ctx context.Context) error {
-	inputs := j.taskInputs(-1)
-	for _, r := range j.targets() {
-		if r.Candidate != "" {
+func (run *Run) integrate(ctx context.Context) error {
+	inputs := run.taskInputs(-1)
+	for _, target := range run.targets() {
+		if target.Candidate != "" {
 			continue
 		}
-		sha, e := r.mergeCommits(ctx, inputs[r.Name])
-		if e != nil {
-			return fmt.Errorf("%s%w", r.label(), e)
+		sha, err := target.mergeCommits(ctx, inputs[target.Name])
+		if err != nil {
+			return fmt.Errorf("%s%w", target.label(), err)
 		}
-		r.Candidate = sha
+		target.Candidate = sha
 	}
 	return nil
 }
 
-func (j *Run) roleLabel(role string) string {
-	if len(j.Repositories) == 0 {
+func (run *Run) roleLabel(role string) string {
+	if len(run.Repositories) == 0 {
 		return ""
 	}
-	if i, ok := j.workerIndex(role); ok {
-		return j.target(j.Plan.Tasks[i].Repo).label()
+	if i, ok := run.workerIndex(role); ok {
+		return run.target(run.Plan.Tasks[i].Repo).label()
 	}
 	return ""
 }

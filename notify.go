@@ -14,15 +14,15 @@ import (
 	"time"
 )
 
-func chefHooks(exe string) (string, error) {
+func chefHooks(executable string) (string, error) {
 	var key [16]byte
-	if _, e := rand.Read(key[:]); e != nil {
-		return "", e
+	if _, err := rand.Read(key[:]); err != nil {
+		return "", err
 	}
-	if e := os.Setenv("KITCHEN_WATCH_KEY", hex.EncodeToString(key[:])); e != nil {
-		return "", e
+	if err := os.Setenv("KITCHEN_WATCH_KEY", hex.EncodeToString(key[:])); err != nil {
+		return "", err
 	}
-	hook := map[string]any{"type": "command", "command": exe, "args": []string{"_watch"}, "timeout": 86400, "asyncRewake": true}
+	hook := map[string]any{"type": "command", "command": executable, "args": []string{"_watch"}, "timeout": 86400, "asyncRewake": true}
 	return toJSON(map[string]any{"hooks": map[string]any{
 		"PostToolUse": []any{map[string]any{"matcher": "Bash", "hooks": []any{hook}}},
 		"Stop":        []any{map[string]any{"hooks": []any{hook}}},
@@ -31,15 +31,15 @@ func chefHooks(exe string) (string, error) {
 
 func notifyPath() string {
 	id := os.Getenv("KITCHEN_WATCH_KEY")
-	if b, e := hex.DecodeString(id); e != nil || len(b) != 16 {
+	if data, err := hex.DecodeString(id); err != nil || len(data) != 16 {
 		return ""
 	}
 	return filepath.Join(stateDir(), "notify-"+id+".json")
 }
 
-func armWatcher(j *Run) error {
-	if p := notifyPath(); p != "" {
-		return saveJSON(p, j.ID)
+func armWatcher(run *Run) error {
+	if path := notifyPath(); path != "" {
+		return saveJSON(path, run.ID)
 	}
 	return nil
 }
@@ -49,49 +49,49 @@ func watchChef(ctx context.Context, stdout io.Writer, poll time.Duration) (bool,
 	if path == "" {
 		return false, nil
 	}
-	f, e := os.Open(path)
-	if os.IsNotExist(e) {
+	file, err := os.Open(path)
+	if os.IsNotExist(err) {
 		return false, nil
 	}
-	if e != nil {
-		return false, e
+	if err != nil {
+		return false, err
 	}
-	defer f.Close()
-	if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); errors.Is(e, syscall.EWOULDBLOCK) {
+	defer file.Close()
+	if err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); errors.Is(err, syscall.EWOULDBLOCK) {
 		return false, nil
-	} else if e != nil {
-		return false, e
+	} else if err != nil {
+		return false, err
 	}
 	var id string
-	if e = json.NewDecoder(f).Decode(&id); e != nil {
-		return false, e
+	if err = json.NewDecoder(file).Decode(&id); err != nil {
+		return false, err
 	}
-	info, e := f.Stat()
-	if e != nil {
-		return false, e
+	info, err := file.Stat()
+	if err != nil {
+		return false, err
 	}
 	start := time.Now()
 	for {
-		fi, e := os.Stat(path)
-		if os.IsNotExist(e) || e == nil && !os.SameFile(fi, info) {
+		current, err := os.Stat(path)
+		if os.IsNotExist(err) || err == nil && !os.SameFile(current, info) {
 			return false, nil
 		}
-		if e != nil {
-			return false, e
+		if err != nil {
+			return false, err
 		}
-		j, e := loadRun(id)
-		if e != nil {
-			return false, e
+		run, err := loadRun(id)
+		if err != nil {
+			return false, err
 		}
-		terminal := terminalPhase(j.Phase)
+		terminal := terminalPhase(run.Phase)
 		if !terminal && time.Since(start) > 30*time.Second {
-			if lock, err := j.lock(); err == nil {
+			if lock, err := run.lock(); err == nil {
 				lock.Close()
 				terminal = true
 			}
 		}
 		if !terminal {
-			ids, err := j.claimUnnotifiedQuestions(ctx)
+			ids, err := run.claimUnnotifiedQuestions(ctx)
 			if err != nil {
 				return false, err
 			}
@@ -119,24 +119,24 @@ func watchChef(ctx context.Context, stdout io.Writer, poll time.Duration) (bool,
 			fmt.Fprintf(stdout, "Kitchen controller stopped for %s. Read \"$KITCHEN_CLI\" status %s now. Report the verified outcome or continue this same run if recoverable. Do not dispatch a duplicate.\n", id, id)
 			return true, nil
 		}
-		if e = sleep(ctx, poll); e != nil {
-			return false, e
+		if err = sleep(ctx, poll); err != nil {
+			return false, err
 		}
 	}
 }
 
-func (j *Run) extendFixes(extra int) error {
+func (run *Run) extendFixes(extra int) error {
 	if extra < 1 || extra > 3 {
 		return errors.New("extra-fixes must be 1–3")
 	}
-	lock, e := j.lock()
-	if e != nil {
-		return e
+	lock, err := run.lock()
+	if err != nil {
+		return err
 	}
 	defer lock.Close()
-	actual, e := loadRun(j.ID)
-	if e != nil {
-		return e
+	actual, err := loadRun(run.ID)
+	if err != nil {
+		return err
 	}
 	if actual.Phase != "blocked" || actual.Problem != fixLimitReached || actual.Round < actual.Config.MaxFixes || actual.Config.MaxFixes+extra > 10 {
 		return errors.New("extend only a run blocked at its fix limit, up to 10 total rounds")
@@ -150,32 +150,32 @@ func reserveChef(ctx context.Context, resumeID string) (func(), error) {
 	if path == "" {
 		return func() {}, nil
 	}
-	if e := os.MkdirAll(stateDir(), 0700); e != nil {
-		return nil, e
+	if err := os.MkdirAll(stateDir(), 0700); err != nil {
+		return nil, err
 	}
-	lock, e := acquireLock(ctx, filepath.Base(path))
-	if e != nil {
-		return nil, e
+	lock, err := acquireLock(ctx, filepath.Base(path))
+	if err != nil {
+		return nil, err
 	}
 	unlock := func() { lock.Close() }
-	b, e := os.ReadFile(path)
-	if os.IsNotExist(e) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
 		return unlock, nil
 	}
 	var id string
-	if e == nil {
-		e = json.Unmarshal(b, &id)
+	if err == nil {
+		err = json.Unmarshal(data, &id)
 	}
-	if e == nil && id != resumeID {
-		var j *Run
-		j, e = loadRun(id)
-		if e == nil && !terminalPhase(j.Phase) {
-			e = fmt.Errorf("Chef already has run %s. Check its status or resume that ID before dispatching again", id)
+	if err == nil && id != resumeID {
+		var run *Run
+		run, err = loadRun(id)
+		if err == nil && !terminalPhase(run.Phase) {
+			err = fmt.Errorf("Chef already has run %s. Check its status or resume that ID before dispatching again", id)
 		}
 	}
-	if e != nil {
+	if err != nil {
 		unlock()
-		return nil, e
+		return nil, err
 	}
 	return unlock, nil
 }

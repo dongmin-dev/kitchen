@@ -10,42 +10,42 @@ import (
 	"time"
 )
 
-func must(t *testing.T, e error) {
+func must(t *testing.T, err error) {
 	t.Helper()
-	if e != nil {
-		t.Fatal(e)
+	if err != nil {
+		t.Fatal(err)
 	}
 }
-func gitOutput(t *testing.T, a ...string) string {
+func gitOutput(t *testing.T, args ...string) string {
 	t.Helper()
-	s, e := git(t.Context(), ".", a...)
-	must(t, e)
-	return s
+	output, err := git(t.Context(), ".", args...)
+	must(t, err)
+	return output
 }
 func read(t *testing.T, path string) string {
 	t.Helper()
-	b, e := os.ReadFile(path)
-	must(t, e)
-	return string(b)
+	data, err := os.ReadFile(path)
+	must(t, err)
+	return string(data)
 }
 func fixture(t *testing.T, mode string) {
 	t.Helper()
-	d := t.TempDir()
+	home := t.TempDir()
 	for agent, file := range map[string]string{
 		"claude": "agent.sh", "codex": "codex.py", "gh": "gh.sh",
 		"herdr": "herdr.sh", "project-agent.sh": "project-agent.sh",
 	} {
-		must(t, os.WriteFile(filepath.Join(d, agent), []byte(read(t, "testdata/"+file)), 0700))
+		must(t, os.WriteFile(filepath.Join(home, agent), []byte(read(t, "testdata/"+file)), 0700))
 	}
-	repo := filepath.Join(d, "repo with spaces")
+	repo := filepath.Join(home, "repo with spaces")
 	must(t, os.Mkdir(repo, 0700))
-	t.Setenv("HOME", d)
+	t.Setenv("HOME", home)
 	t.Setenv("HERDR_ENV", "1")
-	t.Setenv("HERDR_BIN_PATH", filepath.Join(d, "herdr"))
-	t.Setenv("KITCHEN_STATE_DIR", filepath.Join(d, ".codex", "worktrees", "kitchen-test"))
-	t.Setenv("PATH", d+":"+os.Getenv("PATH"))
+	t.Setenv("HERDR_BIN_PATH", filepath.Join(home, "herdr"))
+	t.Setenv("KITCHEN_STATE_DIR", filepath.Join(home, ".codex", "worktrees", "kitchen-test"))
+	t.Setenv("PATH", home+":"+os.Getenv("PATH"))
 	t.Setenv("MODE", mode)
-	t.Setenv("TRACE", filepath.Join(d, "trace"))
+	t.Setenv("TRACE", filepath.Join(home, "trace"))
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_AUTHOR_NAME", "Fixture")
@@ -61,22 +61,22 @@ func fixture(t *testing.T, mode string) {
 }
 func startRun(t *testing.T, opts ...string) (*Run, error) {
 	t.Helper()
-	j, e := dispatchTestRun(t, opts...)
-	must(t, e)
-	e = runController(t.Context(), j)
-	latest, err := loadRun(j.ID)
+	run, err := dispatchTestRun(t, opts...)
+	must(t, err)
+	outcome := runController(t.Context(), run)
+	latest, err := loadRun(run.ID)
 	must(t, err)
 	if read(t, "README") != "uncommitted" || gitOutput(t, "branch", "--show-current") != "main" {
 		t.Fatal("changed user's checkout")
 	}
-	return latest, e
+	return latest, outcome
 }
 func TestMixedAndFix(t *testing.T) {
 	fixture(t, "fix")
-	j, e := startRun(t, "--local")
-	must(t, e)
-	if j.Round != 1 || j.Phase != "done" || gitOutput(t, "show", j.resultBranch()+":fixed") != "corrected" {
-		t.Fatal(j)
+	run, err := startRun(t, "--local")
+	must(t, err)
+	if run.Round != 1 || run.Phase != "done" || gitOutput(t, "show", run.resultBranch()+":fixed") != "corrected" {
+		t.Fatal(run)
 	}
 	trace := read(t, os.Getenv("TRACE"))
 	for _, line := range []string{"worker1 claude", "worker2 codex", "review claude", "review codex", "fix"} {
@@ -87,7 +87,7 @@ func TestMixedAndFix(t *testing.T) {
 	if strings.Count(trace, "review ") != 4 {
 		t.Fatal(trace)
 	}
-	must(t, j.cleanup(t.Context(), false, false))
+	must(t, run.cleanup(t.Context(), false, false))
 	if n := strings.Count(gitOutput(t, "worktree", "list", "--porcelain"), "worktree "); n != 1 {
 		t.Fatal(n)
 	}
@@ -96,14 +96,14 @@ func TestStops(t *testing.T) {
 	for _, mode := range []string{"blocked", "skip", "error", "dialog", "corrupt", "dirty", "ui", "broken"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture(t, mode)
-			j, e := startRun(t, "--local", "--fixes", "1")
-			if e == nil || j.Phase != "blocked" || gitOutput(t, "branch", "--list", j.resultBranch()) != "" {
-				t.Fatalf("unexpected result: %v %+v", e, j)
+			run, err := startRun(t, "--local", "--fixes", "1")
+			if err == nil || run.Phase != "blocked" || gitOutput(t, "branch", "--list", run.resultBranch()) != "" {
+				t.Fatalf("unexpected result: %v %+v", err, run)
 			}
-			if mode == "broken" && j.Round != 1 {
-				t.Fatal(j)
+			if mode == "broken" && run.Round != 1 {
+				t.Fatal(run)
 			}
-			if mode != "broken" && j.Round != 0 {
+			if mode != "broken" && run.Round != 0 {
 				t.Fatal("environment failure caused edit")
 			}
 		})
@@ -111,18 +111,18 @@ func TestStops(t *testing.T) {
 }
 func TestResume(t *testing.T) {
 	fixture(t, "worker-error")
-	j, e := startRun(t, "--local", "--test", "test -s a && test -s b")
-	if e == nil || j.TaskCommits[0] == "" || j.TaskCommits[1] != "" {
-		t.Fatal(j)
+	run, err := startRun(t, "--local", "--test", "test -s a && test -s b")
+	if err == nil || run.TaskCommits[0] == "" || run.TaskCommits[1] != "" {
+		t.Fatal(run)
 	}
-	f, e := j.lock()
-	must(t, e)
-	if runController(t.Context(), j) == nil {
+	file, err := run.lock()
+	must(t, err)
+	if runController(t.Context(), run) == nil {
 		t.Fatal("missing exclusive lock")
 	}
-	f.Close()
+	file.Close()
 	t.Setenv("MODE", "")
-	must(t, runController(t.Context(), j))
+	must(t, runController(t.Context(), run))
 	trace := read(t, os.Getenv("TRACE"))
 	if strings.Count(trace, "worker1") != 1 || strings.Count(trace, "worker2") != 2 || strings.Count(trace, "plan") != 0 || strings.Contains(trace, "tests") {
 		t.Fatal(trace)
@@ -130,17 +130,17 @@ func TestResume(t *testing.T) {
 }
 func TestRealCommandCannotFalsePass(t *testing.T) {
 	fixture(t, "")
-	j, e := startRun(t, "--local", "--test", "exit 1")
-	if e == nil || j.Phase != "blocked" || !strings.Contains(j.Problem, "override") {
-		t.Fatal(j)
+	run, err := startRun(t, "--local", "--test", "exit 1")
+	if err == nil || run.Phase != "blocked" || !strings.Contains(run.Problem, "override") {
+		t.Fatal(run)
 	}
 }
 func TestConflict(t *testing.T) {
 	fixture(t, "conflict")
-	j, e := startRun(t, "--local")
-	must(t, e)
-	if gitOutput(t, "show", j.resultBranch()+":a") != "both" {
-		t.Fatal(j)
+	run, err := startRun(t, "--local")
+	must(t, err)
+	if gitOutput(t, "show", run.resultBranch()+":a") != "both" {
+		t.Fatal(run)
 	}
 }
 func remote(t *testing.T) {
@@ -152,15 +152,15 @@ func remote(t *testing.T) {
 func TestPublication(t *testing.T) {
 	fixture(t, "")
 	remote(t)
-	j, e := startRun(t, "--workers", "codex")
-	must(t, e)
-	if j.PR == "" || !strings.HasPrefix(gitOutput(t, "ls-remote", "origin", "refs/heads/"+j.resultBranch()), j.Candidate) || len(j.Reports) != 2 {
-		t.Fatal(j)
+	run, err := startRun(t, "--workers", "codex")
+	must(t, err)
+	if run.PR == "" || !strings.HasPrefix(gitOutput(t, "ls-remote", "origin", "refs/heads/"+run.resultBranch()), run.Candidate) || len(run.Reports) != 2 {
+		t.Fatal(run)
 	}
-	r := j.target("")
-	dest, e := r.pushRepository(t.Context())
-	must(t, e)
-	must(t, r.publish(t.Context(), dest))
+	target := run.target("")
+	dest, err := target.pushRepository(t.Context())
+	must(t, err)
+	must(t, target.publish(t.Context(), dest))
 	if strings.Count(read(t, os.Getenv("TRACE")), "created") != 1 {
 		t.Fatal("duplicate PR")
 	}
@@ -168,32 +168,32 @@ func TestPublication(t *testing.T) {
 func TestBaseChanged(t *testing.T) {
 	fixture(t, "")
 	remote(t)
-	j, e := dispatchTestRun(t)
-	must(t, e)
+	run, err := dispatchTestRun(t)
+	must(t, err)
 	gitOutput(t, "commit", "--allow-empty", "-m", "advanced")
 	gitOutput(t, "push", "origin", "main")
-	e = runController(t.Context(), j)
-	must(t, e)
-	latest, err := loadRun(j.ID)
+	err = runController(t.Context(), run)
+	must(t, err)
+	latest, err := loadRun(run.ID)
 	must(t, err)
 	if latest.BaseUpdates != 1 || latest.Base != gitOutput(t, "rev-parse", "HEAD") || strings.Count(read(t, os.Getenv("TRACE")), "review ") != 4 {
-		t.Fatal(e)
+		t.Fatal(err)
 	}
 }
 func TestCancel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, e := runCommand(ctx, ".", "sh", "-c", "sleep 30 & wait")
-	if !errors.Is(e, context.DeadlineExceeded) || time.Since(start) > 4*time.Second {
-		t.Fatal(e)
+	_, err := runCommand(ctx, ".", "sh", "-c", "sleep 30 & wait")
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 4*time.Second {
+		t.Fatal(err)
 	}
 }
 func TestHerdrInteractive(t *testing.T) {
 	fixture(t, "")
-	j, e := startRun(t, "--local")
-	must(t, e)
-	if err := focusAgent(t.Context(), j.ID, "worker-2"); err == nil {
+	run, err := startRun(t, "--local")
+	must(t, err)
+	if err := focusAgent(t.Context(), run.ID, "worker-2"); err == nil {
 		t.Fatal("retired worker still focusable")
 	}
 	trace := read(t, os.Getenv("TRACE")+".herdr")
@@ -202,39 +202,39 @@ func TestHerdrInteractive(t *testing.T) {
 			t.Fatalf("missing %s", s)
 		}
 	}
-	if strings.Count(trace, "agent start ") != 5 || strings.Count(trace, "agent prompt ") != 5 || len(openPanels(j)) != 0 || strings.Count(trace, "pane close ") != 5 {
+	if strings.Count(trace, "agent start ") != 5 || strings.Count(trace, "agent prompt ") != 5 || len(openPanels(run)) != 0 || strings.Count(trace, "pane close ") != 5 {
 		t.Fatal(trace)
 	}
-	for _, p := range openPanels(j) {
-		if p.State != "finished" {
-			t.Fatal(p)
+	for _, panel := range openPanels(run) {
+		if panel.State != "finished" {
+			t.Fatal(panel)
 		}
 	}
 }
 func TestRejectOutside(t *testing.T) {
 	fixture(t, "")
 	t.Setenv("HERDR_ENV", "")
-	if _, _, e := chefOptions(t.Context(), []string{"--local", "goal"}); e == nil || !strings.Contains(e.Error(), "Herdr") {
-		t.Fatal(e)
+	if _, _, err := chefOptions(t.Context(), []string{"--local", "goal"}); err == nil || !strings.Contains(err.Error(), "Herdr") {
+		t.Fatal(err)
 	}
-	if _, e := os.Stat(os.Getenv("TRACE") + ".herdr"); !os.IsNotExist(e) {
+	if _, err := os.Stat(os.Getenv("TRACE") + ".herdr"); !os.IsNotExist(err) {
 		t.Fatal("called Herdr outside a pane")
 	}
 }
 func TestIdentity(t *testing.T) {
 	fixture(t, "replaced")
-	_, e := startRun(t, "--local")
-	if e == nil || !strings.Contains(e.Error(), "identity changed") || strings.Contains(read(t, os.Getenv("TRACE")+".herdr"), "agent prompt") {
-		t.Fatal(e)
+	_, err := startRun(t, "--local")
+	if err == nil || !strings.Contains(err.Error(), "identity changed") || strings.Contains(read(t, os.Getenv("TRACE")+".herdr"), "agent prompt") {
+		t.Fatal(err)
 	}
 }
 func TestInterruptHerdr(t *testing.T) {
 	fixture(t, "hang")
-	j, e := dispatchTestRun(t, "--local")
-	must(t, e)
+	run, err := dispatchTestRun(t, "--local")
+	must(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if e = runController(ctx, j); e == nil {
+	if err = runController(ctx, run); err == nil {
 		t.Fatal("cancel ignored")
 	}
 	if !strings.Contains(read(t, os.Getenv("TRACE")+".herdr"), "agent send-keys") {
@@ -242,19 +242,19 @@ func TestInterruptHerdr(t *testing.T) {
 	}
 }
 
-func createRun(ctx context.Context, c Config, req Request) (*Run, error) {
-	p, e := discoverProject(ctx, ".")
-	if e != nil {
-		return nil, e
+func createRun(ctx context.Context, config Config, request Request) (*Run, error) {
+	project, err := discoverProject(ctx, ".")
+	if err != nil {
+		return nil, err
 	}
-	return p.createRun(ctx, c, req)
+	return project.createRun(ctx, config, request)
 }
 func dispatchTestRun(t *testing.T, opts ...string) (*Run, error) {
 	t.Helper()
-	c, _, e := chefOptions(t.Context(), opts)
-	must(t, e)
+	config, _, err := chefOptions(t.Context(), opts)
+	must(t, err)
 	repo := gitOutput(t, "rev-parse", "--show-toplevel")
-	t.Setenv("KITCHEN_SESSION", toJSON(ChefSession{Root: repo, Config: c}))
+	t.Setenv("KITCHEN_SESSION", toJSON(ChefSession{Root: repo, Config: config}))
 	plan := Plan{Title: "Two tasks", Acceptance: "verify both files", Tasks: []Task{{Agent: "claude", Task: "write a"}, {Agent: "codex", Task: "write b"}}}
 	if os.Getenv("MODE") == "ui" {
 		plan.Web = "open home"
@@ -263,28 +263,28 @@ func dispatchTestRun(t *testing.T, opts ...string) (*Run, error) {
 }
 func TestOrchestratorSession(t *testing.T) {
 	fixture(t, "")
-	j, e := dispatchTestRun(t, "--local")
-	must(t, e)
-	if !j.Config.Local || j.Plan == nil {
+	run, err := dispatchTestRun(t, "--local")
+	must(t, err)
+	if !run.Config.Local || run.Plan == nil {
 		t.Fatal("lost session policy")
 	}
-	must(t, runController(t.Context(), j))
-	must(t, waitForResult(t.Context(), j.ID, time.Millisecond))
+	must(t, runController(t.Context(), run))
+	must(t, waitForResult(t.Context(), run.ID, time.Millisecond))
 	data := read(t, os.Getenv("TRACE")+".herdr")
 	if strings.Contains(data, "k-chef-") || strings.Contains(data, "agent focus") {
 		t.Fatal("unexpected second Chef or focus change")
 	}
 	for _, body := range []string{"{}", `{"goal":"x","plan":{"tasks":[]}}`, `{"goal":"x","local":false}`} {
-		if _, e = dispatch(t.Context(), strings.NewReader(body)); e == nil {
+		if _, err = dispatch(t.Context(), strings.NewReader(body)); err == nil {
 			t.Fatal(body)
 		}
 	}
 }
 func TestDialogRoutedToChef(t *testing.T) {
 	fixture(t, "dialog")
-	j, e := startRun(t, "--local")
-	if e == nil || !strings.Contains(j.Problem, "Orchestrator") {
-		t.Fatal(j.Problem)
+	run, err := startRun(t, "--local")
+	if err == nil || !strings.Contains(run.Problem, "Orchestrator") {
+		t.Fatal(run.Problem)
 	}
 	data := read(t, os.Getenv("TRACE")+".herdr")
 	if strings.Contains(data, "agent focus") || strings.Contains(data, "agent send-keys") || strings.Contains(data, "agent prompt") {
@@ -293,13 +293,13 @@ func TestDialogRoutedToChef(t *testing.T) {
 }
 func TestClarification(t *testing.T) {
 	fixture(t, "worker-error")
-	j, e := startRun(t, "--local")
-	if e == nil {
+	run, err := startRun(t, "--local")
+	if err == nil {
 		t.Fatal("expected blocked worker")
 	}
-	must(t, clarify(j.ID, strings.NewReader("Use the offline fixture.")))
-	next, e := loadRun(j.ID)
-	must(t, e)
+	must(t, clarify(run.ID, strings.NewReader("Use the offline fixture.")))
+	next, err := loadRun(run.ID)
+	must(t, err)
 	if !strings.Contains(next.brief(), "Use the offline fixture.") {
 		t.Fatal("missing decision")
 	}
@@ -309,7 +309,7 @@ func TestClarification(t *testing.T) {
 	if strings.Count(trace, "worker1") != 1 || strings.Count(trace, "worker2") != 2 {
 		t.Fatal(trace)
 	}
-	if clarify(j.ID, strings.NewReader("another answer")) == nil {
+	if clarify(run.ID, strings.NewReader("another answer")) == nil {
 		t.Fatal("accepted late clarification")
 	}
 }
@@ -321,9 +321,9 @@ func TestKitchenDefaults(t *testing.T) {
 	if got := stateDir(); got != filepath.Join(os.Getenv("HOME"), ".kitchen") {
 		t.Fatal(got)
 	}
-	c, _, e := chefOptions(t.Context(), nil)
-	must(t, e)
-	if c.ChefModel != "claude-mythos-5-2" || c.ClaudeModel != "claude-opus-5-5" || c.CodexModel != "gpt-6.3-astra" {
-		t.Fatalf("unexpected model defaults: %+v", c)
+	config, _, err := chefOptions(t.Context(), nil)
+	must(t, err)
+	if config.ChefModel != "claude-mythos-5-2" || config.ClaudeModel != "claude-opus-5-5" || config.CodexModel != "gpt-6.3-astra" {
+		t.Fatalf("unexpected model defaults: %+v", config)
 	}
 }

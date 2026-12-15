@@ -20,22 +20,22 @@ func remoteShell(host, mode, script string) []string {
 	if strings.Split(name[len(name)-1], ".")[0] == "mac-mini" {
 		required = "yes"
 	}
-	cmd := "exec /bin/sh -c " + shellQuote(builderScript) + " kitchen " + required + " " + shellQuote(mode) + " " + shellQuote(script)
-	return []string{"ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "-o", "ConnectionAttempts=3", host, "zsh -lc " + shellQuote(cmd)}
+	invocation := "exec /bin/sh -c " + shellQuote(builderScript) + " kitchen " + required + " " + shellQuote(mode) + " " + shellQuote(script)
+	return []string{"ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "-o", "ConnectionAttempts=3", host, "zsh -lc " + shellQuote(invocation)}
 }
 
 func cacheCLI(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("cache", flag.ContinueOnError)
+	flags := flag.NewFlagSet("cache", flag.ContinueOnError)
 	initial, err := defaultBuildHost()
 	if err != nil {
 		return err
 	}
-	host := fs.String("host", initial, "SSH builder with a configured SSD")
-	clear := fs.String("clear", "", "remove only one cache: derived-data, npm, cocoapods or swiftpm")
-	if e := fs.Parse(args); e != nil {
-		return e
+	host := flags.String("host", initial, "SSH builder with a configured SSD")
+	clear := flags.String("clear", "", "remove only one cache: derived-data, npm, cocoapods or swiftpm")
+	if err := flags.Parse(args); err != nil {
+		return err
 	}
-	if !validHost(*host) || *host == "" || fs.NArg() != 0 {
+	if !validHost(*host) || *host == "" || flags.NArg() != 0 {
 		return errors.New("expected --host HOST")
 	}
 	script := `set -eu
@@ -54,8 +54,8 @@ cd "${KITCHEN_SSD:?}"
 	cmd := newProcess(timed, ".", remoteShell(*host, "cache", script)...)
 	cmd.Stderr = os.Stderr
 	cmd.Stdout = os.Stdout
-	if e := cmd.Run(); e != nil {
-		return fmt.Errorf("remote cache: %w", e)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("remote cache: %w", err)
 	}
 	return nil
 }

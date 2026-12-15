@@ -38,7 +38,7 @@ func TestVolumeGuard(t *testing.T) {
 	check("missing")
 	must(t, os.WriteFile(marker, []byte("correct\n"), 0600))
 	check("not mounted")
-	if _, e := os.Stat(volume); !os.IsNotExist(e) {
+	if _, err := os.Stat(volume); !os.IsNotExist(err) {
 		t.Fatal("volume stub created")
 	}
 	must(t, os.Mkdir(volume, 0700))
@@ -77,10 +77,10 @@ func TestDefaultBuilder(t *testing.T) {
 	must(t, os.Unsetenv("KITCHEN_BUILD_HOST"))
 	check := func(want string, args ...string) {
 		t.Helper()
-		c, _, e := chefOptions(t.Context(), args)
-		must(t, e)
-		if c.BuildHost != want {
-			t.Fatalf("got %q want %q", c.BuildHost, want)
+		config, _, err := chefOptions(t.Context(), args)
+		must(t, err)
+		if config.BuildHost != want {
+			t.Fatalf("got %q want %q", config.BuildHost, want)
 		}
 	}
 	check("")
@@ -97,7 +97,7 @@ func TestDefaultBuilder(t *testing.T) {
 	check("")
 	must(t, os.Unsetenv("KITCHEN_BUILD_HOST"))
 	must(t, os.WriteFile(path, []byte("host\nother"), 0600))
-	if _, _, e := chefOptions(t.Context(), nil); e == nil {
+	if _, _, err := chefOptions(t.Context(), nil); err == nil {
 		t.Fatal("malformed defaults silently accepted")
 	}
 }

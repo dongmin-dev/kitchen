@@ -79,47 +79,47 @@ type Run struct {
 	workerSlots    chan struct{}
 }
 
-func (j *Run) resultBranch() string { return "kitchen/" + j.ID }
-func (j *Run) path(s string) string { return filepath.Join(j.dir, s) }
-func envOr(k, d string) string {
-	if s := os.Getenv(k); s != "" {
+func (run *Run) resultBranch() string    { return "kitchen/" + run.ID }
+func (run *Run) path(name string) string { return filepath.Join(run.dir, name) }
+func envOr(key, fallback string) string {
+	if s := os.Getenv(key); s != "" {
 		return s
 	}
-	return d
+	return fallback
 }
 func stateDir() string {
-	h, _ := os.UserHomeDir()
-	return envOr("KITCHEN_STATE_DIR", filepath.Join(h, ".kitchen"))
+	home, _ := os.UserHomeDir()
+	return envOr("KITCHEN_STATE_DIR", filepath.Join(home, ".kitchen"))
 }
-func saveJSON(path string, v any) error {
-	data, e := json.MarshalIndent(v, "", "  ")
-	if e != nil {
-		return e
+func saveJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
 	}
-	f, e := os.CreateTemp(filepath.Dir(path), ".tmp-")
-	if e != nil {
-		return e
+	file, err := os.CreateTemp(filepath.Dir(path), ".tmp-")
+	if err != nil {
+		return err
 	}
-	defer os.Remove(f.Name())
-	_, e = f.Write(data)
-	if e == nil {
-		e = f.Sync()
+	defer os.Remove(file.Name())
+	_, err = file.Write(data)
+	if err == nil {
+		err = file.Sync()
 	}
-	if err := f.Close(); e == nil {
-		e = err
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
 	}
-	if e != nil {
-		return e
+	if err != nil {
+		return err
 	}
-	return os.Rename(f.Name(), path)
+	return os.Rename(file.Name(), path)
 }
-func (j *Run) enterPhase(phase string) error {
-	j.Phase = phase
-	j.Updated = time.Now()
-	if e := saveJSON(j.path("run.json"), j); e != nil {
-		return e
+func (run *Run) enterPhase(phase string) error {
+	run.Phase = phase
+	run.Updated = time.Now()
+	if err := saveJSON(run.path("run.json"), run); err != nil {
+		return err
 	}
-	fmt.Printf("%s  %s  %s\n", j.Updated.Format("15:04:05"), j.ID, phase)
+	fmt.Printf("%s  %s  %s\n", run.Updated.Format("15:04:05"), run.ID, phase)
 	return nil
 }
 
@@ -130,314 +130,314 @@ func loadRun(id string) (*Run, error) {
 		return nil, errors.New("invalid run ID")
 	}
 	dir := filepath.Join(stateDir(), id)
-	data, e := os.ReadFile(filepath.Join(dir, "run.json"))
-	if e != nil {
-		return nil, e
+	data, err := os.ReadFile(filepath.Join(dir, "run.json"))
+	if err != nil {
+		return nil, err
 	}
-	var j Run
-	if e = json.Unmarshal(data, &j); e != nil {
-		return nil, e
+	var run Run
+	if err = json.Unmarshal(data, &run); err != nil {
+		return nil, err
 	}
-	if j.ID != id {
+	if run.ID != id {
 		return nil, errors.New("state does not match run ID")
 	}
-	j.dir = dir
-	if e = j.validateProject(); e != nil {
-		return nil, e
+	run.dir = dir
+	if err = run.validateProject(); err != nil {
+		return nil, err
 	}
-	return &j, nil
+	return &run, nil
 }
-func (j *Run) lock() (*os.File, error) {
-	f, e := os.OpenFile(j.path("lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if e != nil {
-		return nil, e
+func (run *Run) lock() (*os.File, error) {
+	file, err := os.OpenFile(run.path("lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
 	}
-	if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
-		f.Close()
-		return nil, fmt.Errorf("run is locked: %w", e)
+	if err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		file.Close()
+		return nil, fmt.Errorf("run is locked: %w", err)
 	}
-	return f, nil
+	return file, nil
 }
 func printStatus(id string) error {
 	if id == "" {
 		return listRuns()
 	}
-	j, e := loadRun(id)
-	if e != nil {
-		return e
+	run, err := loadRun(id)
+	if err != nil {
+		return err
 	}
-	fmt.Printf("%s  %s\n%s\n%s\n", j.ID, j.Phase, j.Dir, j.Goal)
-	if j.Plan.designOnly() {
+	fmt.Printf("%s  %s\n%s\n%s\n", run.ID, run.Phase, run.Dir, run.Goal)
+	if run.Plan.designOnly() {
 		fmt.Println("Figma only")
 	} else {
-		fmt.Printf("branch: %s   fixes: %d/%d\n", j.resultBranch(), j.Round, j.Config.MaxFixes)
+		fmt.Printf("branch: %s   fixes: %d/%d\n", run.resultBranch(), run.Round, run.Config.MaxFixes)
 	}
-	fmt.Println("logs:", j.dir)
-	j.printRepositories()
-	printPanels(j)
-	for _, p := range panelRecords(j, true) {
-		if p.DeletePending {
-			fmt.Printf("  Codex cleanup pending for %s (retry with kitchen clean %s after the run)\n", p.AgentName, j.ID)
+	fmt.Println("logs:", run.dir)
+	run.printRepositories()
+	printPanels(run)
+	for _, panel := range panelRecords(run, true) {
+		if panel.DeletePending {
+			fmt.Printf("  Codex cleanup pending for %s (retry with kitchen clean %s after the run)\n", panel.AgentName, run.ID)
 		}
 	}
-	if e := j.printDecisions(false); e != nil {
-		return e
+	if err := run.printDecisions(false); err != nil {
+		return err
 	}
-	if d, err := j.readDesign(); err == nil {
-		fmt.Println("Figma:", d.URL)
-		if j.Plan.designOnly() {
-			fmt.Println("Frames:", strings.Join(d.Frames, ", "))
-			fmt.Println("Designer:", toJSON(d.Detail))
+	if design, err := run.readDesign(); err == nil {
+		fmt.Println("Figma:", design.URL)
+		if run.Plan.designOnly() {
+			fmt.Println("Frames:", strings.Join(design.Frames, ", "))
+			fmt.Println("Designer:", toJSON(design.Detail))
 		}
 	}
-	j.printTasks()
-	for _, r := range j.Reports {
-		fmt.Printf("  %s  %s  %s\n", r.label(), r.Status, r.Detail)
+	run.printTasks()
+	for _, report := range run.Reports {
+		fmt.Printf("  %s  %s  %s\n", report.label(), report.Status, report.Detail)
 	}
-	if j.Problem != "" {
-		fmt.Println(j.Problem)
+	if run.Problem != "" {
+		fmt.Println(run.Problem)
 	}
 	return nil
 }
 
-func (j *Run) printRepositories() {
-	for _, r := range j.targets() {
-		if r.Name != "" {
+func (run *Run) printRepositories() {
+	for _, target := range run.targets() {
+		if target.Name != "" {
 			state := "pending"
-			if r.Candidate != "" {
-				state = r.Candidate
+			if target.Candidate != "" {
+				state = target.Candidate
 			}
-			if r.ReadOnly {
+			if target.ReadOnly {
 				state += " (read only)"
-			} else if r.Published {
+			} else if target.Published {
 				state += " (published)"
 			}
-			fmt.Println(r.label() + state)
+			fmt.Println(target.label() + state)
 		}
-		if r.Saved != "" && j.Phase != "done" && j.Phase != "cleaned" {
-			fmt.Println(r.label()+"recovery:", j.recoveryBranch(), r.Saved)
+		if target.Saved != "" && run.Phase != "done" && run.Phase != "cleaned" {
+			fmt.Println(target.label()+"recovery:", run.recoveryBranch(), target.Saved)
 		}
-		if r.PR != "" {
-			fmt.Println(r.label() + r.PR)
+		if target.PR != "" {
+			fmt.Println(target.label() + target.PR)
 		}
 	}
 }
 
-func (j *Run) printTasks() {
-	if j.Plan == nil {
+func (run *Run) printTasks() {
+	if run.Plan == nil {
 		return
 	}
-	for i, t := range j.Plan.Tasks {
+	for i, task := range run.Plan.Tasks {
 		sha := "pending"
-		if i < len(j.TaskCommits) && len(j.TaskCommits[i]) >= 8 {
-			sha = j.TaskCommits[i][:8]
+		if i < len(run.TaskCommits) && len(run.TaskCommits[i]) >= 8 {
+			sha = run.TaskCommits[i][:8]
 		}
 		deps := ""
-		if len(t.After) > 0 {
-			deps += fmt.Sprintf("  after %v", t.After)
+		if len(task.After) > 0 {
+			deps += fmt.Sprintf("  after %v", task.After)
 		}
-		if t.NeedsDesign {
+		if task.NeedsDesign {
 			deps += "  + Figma"
 		}
-		fmt.Printf("  %2d  %s  %-7s %s%s\n", i+1, sha, t.Agent, j.target(t.Repo).label()+t.Task, deps)
+		fmt.Printf("  %2d  %s  %-7s %s%s\n", i+1, sha, task.Agent, run.target(task.Repo).label()+task.Task, deps)
 	}
 }
 
 func listRuns() error {
-	entries, e := os.ReadDir(stateDir())
-	if e != nil && !os.IsNotExist(e) {
-		return e
+	entries, err := os.ReadDir(stateDir())
+	if err != nil && !os.IsNotExist(err) {
+		return err
 	}
 	fmt.Printf("%-25s %-18s %-21s %s\n", "RUN", "REPOSITORY", "PHASE", "GOAL")
 	for i := len(entries) - 1; i >= 0; i-- {
 		if !runIDPattern.MatchString(entries[i].Name()) {
 			continue
 		}
-		j, e := loadRun(entries[i].Name())
-		if e != nil {
-			fmt.Fprintln(os.Stderr, e)
+		run, err := loadRun(entries[i].Name())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			continue
 		}
-		if j.Phase == "cleaned" {
+		if run.Phase == "cleaned" {
 			continue
 		}
-		fmt.Printf("%-25s %-18.18s %-21.21s %.60s\n", j.ID, filepath.Base(j.Dir), j.Phase, strings.Join(strings.Fields(j.Goal), " "))
+		fmt.Printf("%-25s %-18.18s %-21.21s %.60s\n", run.ID, filepath.Base(run.Dir), run.Phase, strings.Join(strings.Fields(run.Goal), " "))
 	}
 	return nil
 }
 func doctorCLI(ctx context.Context, args ...string) error {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	flags := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	initial, err := defaultBuildHost()
 	if err != nil {
 		return err
 	}
-	host := fs.String("build-host", initial, "test an SSH build host")
-	if e := fs.Parse(args); e != nil {
-		return e
+	host := flags.String("build-host", initial, "test an SSH build host")
+	if err := flags.Parse(args); err != nil {
+		return err
 	}
-	if !validHost(*host) || fs.NArg() != 0 {
+	if !validHost(*host) || flags.NArg() != 0 {
 		return errors.New("expected --build-host HOST")
 	}
-	bad := false
+	failed := false
 	if err := checkHerdr(ctx); err != nil {
-		bad = true
+		failed = true
 		fmt.Println("herdr                 ", err)
 	} else {
 		fmt.Println("herdr                  connected")
 	}
-	for _, a := range [][]string{{"git", "--version"}, {"claude", "--version"}, {"codex", "--version"}, {"gh", "--version"}, {"claude", "auth", "status"}, {"codex", "login", "status"}, {"gh", "auth", "status"}} {
-		c, cancel := context.WithTimeout(ctx, 15*time.Second)
-		b, e := exec.CommandContext(c, a[0], a[1:]...).CombinedOutput()
+	for _, args := range [][]string{{"git", "--version"}, {"claude", "--version"}, {"codex", "--version"}, {"gh", "--version"}, {"claude", "auth", "status"}, {"codex", "login", "status"}, {"gh", "auth", "status"}} {
+		bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
+		data, err := exec.CommandContext(bounded, args[0], args[1:]...).CombinedOutput()
 		cancel()
 		line := "ok"
-		if e != nil {
-			bad = true
-			line = e.Error()
-		} else if a[1] == "--version" {
-			line = strings.Split(string(b), "\n")[0]
+		if err != nil {
+			failed = true
+			line = err.Error()
+		} else if args[1] == "--version" {
+			line = strings.Split(string(data), "\n")[0]
 		}
-		fmt.Printf("%-22s %s\n", strings.Join(a, " "), line)
+		fmt.Printf("%-22s %s\n", strings.Join(args, " "), line)
 	}
 	if *host != "" {
-		c, cancel := context.WithTimeout(ctx, 30*time.Second)
-		info, e := runCommand(c, ".", remoteShell(*host, "doctor", toolchainProbe)...)
+		bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+		info, err := runCommand(bounded, ".", remoteShell(*host, "doctor", toolchainProbe)...)
 		cancel()
-		if e != nil {
-			bad = true
-			fmt.Println("SSH builder", *host, e)
+		if err != nil {
+			failed = true
+			fmt.Println("SSH builder", *host, err)
 		} else {
 			fmt.Println("SSH builder", *host, strings.Join(strings.Split(info, "\n"), " · "))
 		}
 	}
 	fmt.Println("State:", stateDir())
-	if bad {
+	if failed {
 		return errors.New("some checks failed (gh is optional for --local)")
 	}
 	return nil
 }
 func chefOptions(ctx context.Context, args []string) (Config, string, error) {
-	var c Config
-	fs := flag.NewFlagSet("chef", flag.ContinueOnError)
-	fs.BoolVar(&c.RequireFigma, "figma", false, "require a Figma design and compare any implemented UI")
+	var config Config
+	flags := flag.NewFlagSet("chef", flag.ContinueOnError)
+	flags.BoolVar(&config.RequireFigma, "figma", false, "require a Figma design and compare any implemented UI")
 	initial, err := defaultBuildHost()
 	if err != nil {
-		return c, "", err
+		return config, "", err
 	}
-	fs.StringVar(&c.BuildHost, "build-host", initial, "SSH builder for Expo iOS (empty for this machine)")
-	fs.BoolVar(&c.Local, "local", false, "start from current HEAD, never publish")
-	fs.IntVar(&c.MaxParallel, "jobs", 4, "max simultaneous workers or checks (1–8)")
-	fs.IntVar(&c.MaxFixes, "fixes", 3, "max automatic correction rounds (0–10)")
-	fs.IntVar(&c.TimeoutMinutes, "minutes", 45, "timeout per agent or test in minutes (1–1440)")
-	fs.StringVar(&c.Workers, "workers", "mixed", "mixed, claude or codex")
-	fs.StringVar(&c.RequiredUI, "ui", "", "additional required UI checks, comma-separated: web,ios,macos")
-	fs.StringVar(&c.TestCommand, "test", "", "exact command in each changed repository (sh -c)")
-	fs.StringVar(&c.ChefModel, "chef-model", envOr("KITCHEN_CHEF", "claude-mythos-5-2"), "Claude planner model")
-	fs.StringVar(&c.ClaudeModel, "claude-model", envOr("KITCHEN_CLAUDE", "claude-opus-5-5"), "Claude worker and reviewer model")
-	fs.StringVar(&c.CodexModel, "codex-model", envOr("KITCHEN_CODEX", "gpt-6.3-astra"), "Codex worker, reviewer and tester model")
-	if e := fs.Parse(args); e != nil {
-		return c, "", e
+	flags.StringVar(&config.BuildHost, "build-host", initial, "SSH builder for Expo iOS (empty for this machine)")
+	flags.BoolVar(&config.Local, "local", false, "start from current HEAD, never publish")
+	flags.IntVar(&config.MaxParallel, "jobs", 4, "max simultaneous workers or checks (1–8)")
+	flags.IntVar(&config.MaxFixes, "fixes", 3, "max automatic correction rounds (0–10)")
+	flags.IntVar(&config.TimeoutMinutes, "minutes", 45, "timeout per agent or test in minutes (1–1440)")
+	flags.StringVar(&config.Workers, "workers", "mixed", "mixed, claude or codex")
+	flags.StringVar(&config.RequiredUI, "ui", "", "additional required UI checks, comma-separated: web,ios,macos")
+	flags.StringVar(&config.TestCommand, "test", "", "exact command in each changed repository (sh -c)")
+	flags.StringVar(&config.ChefModel, "chef-model", envOr("KITCHEN_CHEF", "claude-mythos-5-2"), "Claude planner model")
+	flags.StringVar(&config.ClaudeModel, "claude-model", envOr("KITCHEN_CLAUDE", "claude-opus-5-5"), "Claude worker and reviewer model")
+	flags.StringVar(&config.CodexModel, "codex-model", envOr("KITCHEN_CODEX", "gpt-6.3-astra"), "Codex worker, reviewer and tester model")
+	if err := flags.Parse(args); err != nil {
+		return config, "", err
 	}
-	if !validHost(c.BuildHost) {
-		return c, "", errors.New("invalid build host")
+	if !validHost(config.BuildHost) {
+		return config, "", errors.New("invalid build host")
 	}
-	if c.MaxParallel < 1 || c.MaxParallel > 8 || c.MaxFixes < 0 || c.MaxFixes > 10 || c.TimeoutMinutes < 1 || c.TimeoutMinutes > 1440 || !(c.Workers == "mixed" || c.Workers == "codex" || c.Workers == "claude") {
-		return c, "", errors.New("invalid options, see chef -h")
+	if config.MaxParallel < 1 || config.MaxParallel > 8 || config.MaxFixes < 0 || config.MaxFixes > 10 || config.TimeoutMinutes < 1 || config.TimeoutMinutes > 1440 || !(config.Workers == "mixed" || config.Workers == "codex" || config.Workers == "claude") {
+		return config, "", errors.New("invalid options, see chef -h")
 	}
-	if c.RequiredUI != "" {
-		for _, platform := range strings.Split(c.RequiredUI, ",") {
+	if config.RequiredUI != "" {
+		for _, platform := range strings.Split(config.RequiredUI, ",") {
 			if platform != "web" && platform != "ios" && platform != "macos" {
-				return c, "", errors.New("use --ui web,ios,macos or a subset")
+				return config, "", errors.New("use --ui web,ios,macos or a subset")
 			}
 		}
 	}
-	if e := checkHerdr(ctx); e != nil {
-		return c, "", e
+	if err := checkHerdr(ctx); err != nil {
+		return config, "", err
 	}
-	return c, strings.TrimSpace(strings.Join(fs.Args(), " ")), nil
+	return config, strings.TrimSpace(strings.Join(flags.Args(), " ")), nil
 }
-func (p Project) createRun(ctx context.Context, c Config, req Request) (*Run, error) {
-	goal := strings.TrimSpace(req.Goal)
+func (project Project) createRun(ctx context.Context, config Config, request Request) (*Run, error) {
+	goal := strings.TrimSpace(request.Goal)
 	if goal == "" || len(goal) > 65536 {
 		return nil, errors.New("provide a goal of 1 to 65536 bytes")
 	}
-	if !filepath.IsAbs(stateDir()) || within(p.Root, stateDir()) {
+	if !filepath.IsAbs(stateDir()) || within(project.Root, stateDir()) {
 		return nil, errors.New("KITCHEN_STATE_DIR must be absolute and outside the project")
 	}
-	var b [4]byte
-	if _, e := rand.Read(b[:]); e != nil {
-		return nil, e
+	var random [4]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return nil, err
 	}
-	j := &Run{ID: time.Now().Format("20060102-150405-") + hex.EncodeToString(b[:]), Goal: goal, Config: c}
-	if e := p.selectRepositories(j, req.Plan); e != nil {
-		return nil, e
+	run := &Run{ID: time.Now().Format("20060102-150405-") + hex.EncodeToString(random[:]), Goal: goal, Config: config}
+	if err := project.selectRepositories(run, request.Plan); err != nil {
+		return nil, err
 	}
-	if e := j.setPlan(req.Plan); e != nil {
-		return nil, e
+	if err := run.setPlan(request.Plan); err != nil {
+		return nil, err
 	}
-	j.dir = filepath.Join(stateDir(), j.ID)
-	e := j.resolveBases(ctx)
-	if e != nil {
-		return nil, e
+	run.dir = filepath.Join(stateDir(), run.ID)
+	err := run.resolveBases(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if e = os.MkdirAll(stateDir(), 0700); e != nil {
-		return nil, e
+	if err = os.MkdirAll(stateDir(), 0700); err != nil {
+		return nil, err
 	}
-	if e = os.Mkdir(j.dir, 0700); e != nil {
-		return nil, e
+	if err = os.Mkdir(run.dir, 0700); err != nil {
+		return nil, err
 	}
-	return j, j.enterPhase("queued")
+	return run, run.enterPhase("queued")
 }
-func within(dir, p string) bool {
-	r, e := filepath.Rel(dir, p)
-	return e == nil && r != ".." && !strings.HasPrefix(r, ".."+string(os.PathSeparator))
+func within(dir, path string) bool {
+	relative, err := filepath.Rel(dir, path)
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(os.PathSeparator))
 }
-func launchController(j *Run) error {
-	lock, e := j.lock()
-	if e != nil {
-		return e
+func launchController(run *Run) error {
+	lock, err := run.lock()
+	if err != nil {
+		return err
 	}
-	fresh, e := loadRun(j.ID)
-	if e == nil && fresh.Phase != "done" && fresh.Phase != "cleaned" && fresh.Phase != "queued" {
-		e = fresh.enterPhase("queued")
+	fresh, err := loadRun(run.ID)
+	if err == nil && fresh.Phase != "done" && fresh.Phase != "cleaned" && fresh.Phase != "queued" {
+		err = fresh.enterPhase("queued")
 	}
 	lock.Close()
-	if e != nil {
-		return e
+	if err != nil {
+		return err
 	}
 	if fresh.Phase == "done" || fresh.Phase == "cleaned" {
-		return printStatus(j.ID)
+		return printStatus(run.ID)
 	}
-	exe, e := os.Executable()
-	if e != nil {
-		return e
+	executable, err := os.Executable()
+	if err != nil {
+		return err
 	}
-	f, e := os.OpenFile(j.path("chef.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-	if e != nil {
-		return e
+	file, err := os.OpenFile(run.path("chef.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
 	}
-	defer f.Close()
+	defer file.Close()
 	args := []string{"resume"}
-	if j.RetryMissing {
+	if run.RetryMissing {
 		args = append(args, "--retry-missing")
 	}
-	cmd := exec.Command(exe, append(args, j.ID)...)
-	cmd.Stdout = f
-	cmd.Stderr = f
+	cmd := exec.Command(executable, append(args, run.ID)...)
+	cmd.Stdout = file
+	cmd.Stderr = file
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if e = cmd.Start(); e != nil {
-		return e
+	if err = cmd.Start(); err != nil {
+		return err
 	}
-	fmt.Printf("pid %d · kitchen status %s · %s\n", cmd.Process.Pid, j.ID, f.Name())
-	if e = cmd.Process.Release(); e != nil {
-		return e
+	fmt.Printf("pid %d · kitchen status %s · %s\n", cmd.Process.Pid, run.ID, file.Name())
+	if err = cmd.Process.Release(); err != nil {
+		return err
 	}
-	if e = armWatcher(fresh); e != nil {
-		fmt.Fprintln(os.Stderr, "notification unavailable, use kitchen wait", j.ID, e)
+	if err = armWatcher(fresh); err != nil {
+		fmt.Fprintln(os.Stderr, "notification unavailable, use kitchen wait", run.ID, err)
 	}
 	return nil
 }
 
-func cancelOnStopFile(ctx context.Context, j *Run, cancel context.CancelFunc) {
+func cancelOnStopFile(ctx context.Context, run *Run, cancel context.CancelFunc) {
 	timer := time.NewTicker(400 * time.Millisecond)
 	defer timer.Stop()
 	for {
@@ -445,7 +445,7 @@ func cancelOnStopFile(ctx context.Context, j *Run, cancel context.CancelFunc) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			if os.Remove(j.path("stop")) == nil {
+			if os.Remove(run.path("stop")) == nil {
 				cancel()
 				return
 			}
@@ -453,52 +453,52 @@ func cancelOnStopFile(ctx context.Context, j *Run, cancel context.CancelFunc) {
 	}
 }
 
-func runController(ctx context.Context, j *Run) error {
-	f, e := j.lock()
-	if e != nil {
-		return e
+func runController(ctx context.Context, run *Run) error {
+	file, err := run.lock()
+	if err != nil {
+		return err
 	}
-	defer f.Close()
-	retry := j.RetryMissing
-	j, e = loadRun(j.ID)
-	if e != nil {
-		return e
+	defer file.Close()
+	retry := run.RetryMissing
+	run, err = loadRun(run.ID)
+	if err != nil {
+		return err
 	}
-	j.RetryMissing = retry
-	if j.Phase == "done" || j.Phase == "cleaned" {
-		return printStatus(j.ID)
+	run.RetryMissing = retry
+	if run.Phase == "done" || run.Phase == "cleaned" {
+		return printStatus(run.ID)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go cancelOnStopFile(ctx, j, cancel)
-	j.Problem = ""
-	if e = j.execute(ctx); e != nil {
-		j.Problem = e.Error()
+	go cancelOnStopFile(ctx, run, cancel)
+	run.Problem = ""
+	if err = run.execute(ctx); err != nil {
+		run.Problem = err.Error()
 		phase := "blocked"
 		if ctx.Err() != nil {
 			phase = "interrupted"
 		}
-		if err := j.enterPhase(phase); err != nil {
-			return errors.Join(e, err)
+		if phaseErr := run.enterPhase(phase); phaseErr != nil {
+			return errors.Join(err, phaseErr)
 		}
-		return fmt.Errorf("%w\nDetails: %s\nResume: kitchen resume %s", e, j.dir, j.ID)
+		return fmt.Errorf("%w\nDetails: %s\nResume: kitchen resume %s", err, run.dir, run.ID)
 	}
-	_ = os.Remove(j.path("stop"))
-	if e = j.enterPhase("done"); e != nil {
-		return e
+	_ = os.Remove(run.path("stop"))
+	if err = run.enterPhase("done"); err != nil {
+		return err
 	}
-	return printStatus(j.ID)
+	return printStatus(run.ID)
 }
 
 var errUsage = errors.New(usage)
 
 func reposCLI(ctx context.Context) error {
-	p, e := discoverProject(ctx, ".")
-	if e != nil {
-		return e
+	project, err := discoverProject(ctx, ".")
+	if err != nil {
+		return err
 	}
-	fmt.Println(p.Root)
-	for _, name := range p.memberNames() {
+	fmt.Println(project.Root)
+	for _, name := range project.memberNames() {
 		fmt.Println("  " + name)
 	}
 	return nil
@@ -507,8 +507,8 @@ func reposCLI(ctx context.Context) error {
 func boardCLI(ctx context.Context, id string) error {
 	for {
 		fmt.Print("\033[H\033[2JKitchen  ·  Ctrl-C to close\n\n")
-		if e := printStatus(id); e != nil {
-			return e
+		if err := printStatus(id); err != nil {
+			return err
 		}
 		select {
 		case <-ctx.Done():
@@ -519,119 +519,119 @@ func boardCLI(ctx context.Context, id string) error {
 }
 
 func answerCLI(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("answer", flag.ContinueOnError)
-	share := fs.String("share", "", "additional recipients, comma separated, or all")
-	if e := fs.Parse(args); e != nil {
-		return e
+	flags := flag.NewFlagSet("answer", flag.ContinueOnError)
+	share := flags.String("share", "", "additional recipients, comma separated, or all")
+	if err := flags.Parse(args); err != nil {
+		return err
 	}
-	if fs.NArg() != 2 {
+	if flags.NArg() != 2 {
 		return errUsage
 	}
-	if e := checkHerdr(ctx); e != nil {
-		return e
+	if err := checkHerdr(ctx); err != nil {
+		return err
 	}
-	return answerQuestion(ctx, fs.Arg(0), fs.Arg(1), *share, os.Stdin)
+	return answerQuestion(ctx, flags.Arg(0), flags.Arg(1), *share, os.Stdin)
 }
 
 func dispatchCLI(ctx context.Context) error {
-	unlock, e := reserveChef(ctx, "")
-	if e != nil {
-		return e
+	unlock, err := reserveChef(ctx, "")
+	if err != nil {
+		return err
 	}
 	defer unlock()
-	j, e := dispatch(ctx, os.Stdin)
-	if e != nil {
-		return e
+	run, err := dispatch(ctx, os.Stdin)
+	if err != nil {
+		return err
 	}
-	return launchController(j)
+	return launchController(run)
 }
 
 func stopCLI(id string) error {
-	j, e := loadRun(id)
-	if e != nil {
-		return e
+	run, err := loadRun(id)
+	if err != nil {
+		return err
 	}
-	if f, err := j.lock(); err == nil {
-		f.Close()
+	if file, err := run.lock(); err == nil {
+		file.Close()
 		return errors.New("run is not active")
 	} else if !errors.Is(err, syscall.EWOULDBLOCK) {
 		return err
 	}
-	return os.WriteFile(j.path("stop"), nil, 0600)
+	return os.WriteFile(run.path("stop"), nil, 0600)
 }
 
 func cleanCLI(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("clean", flag.ContinueOnError)
-	discard := fs.Bool("discard", false, "discard interrupted work and uncommitted files")
-	purge := fs.Bool("purge", false, "also erase the run record, logs and screenshots")
-	if e := fs.Parse(args); e != nil {
-		return e
+	flags := flag.NewFlagSet("clean", flag.ContinueOnError)
+	discard := flags.Bool("discard", false, "discard interrupted work and uncommitted files")
+	purge := flags.Bool("purge", false, "also erase the run record, logs and screenshots")
+	if err := flags.Parse(args); err != nil {
+		return err
 	}
-	if fs.NArg() != 1 {
+	if flags.NArg() != 1 {
 		return errUsage
 	}
-	j, e := loadRun(fs.Arg(0))
-	if e != nil {
-		return e
+	run, err := loadRun(flags.Arg(0))
+	if err != nil {
+		return err
 	}
-	return j.cleanup(ctx, *discard, *purge)
+	return run.cleanup(ctx, *discard, *purge)
 }
 
 func resumeCLI(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
-	detach := fs.Bool("detach", false, "run in background")
-	extra := fs.Int("extra-fixes", 0, "add 1–3 correction rounds after inspecting a blocked result")
-	retry := fs.Bool("retry-missing", false, "retry a confirmed abandoned idle assignment")
-	if e := fs.Parse(args); e != nil {
-		return e
+	flags := flag.NewFlagSet("resume", flag.ContinueOnError)
+	detach := flags.Bool("detach", false, "run in background")
+	extra := flags.Int("extra-fixes", 0, "add 1–3 correction rounds after inspecting a blocked result")
+	retry := flags.Bool("retry-missing", false, "retry a confirmed abandoned idle assignment")
+	if err := flags.Parse(args); err != nil {
+		return err
 	}
-	if fs.NArg() != 1 {
+	if flags.NArg() != 1 {
 		return errUsage
 	}
-	j, e := loadRun(fs.Arg(0))
-	if e != nil {
-		return e
+	run, err := loadRun(flags.Arg(0))
+	if err != nil {
+		return err
 	}
 	if *detach {
-		unlock, err := reserveChef(ctx, j.ID)
+		unlock, err := reserveChef(ctx, run.ID)
 		if err != nil {
 			return err
 		}
 		defer unlock()
 	}
 	if *extra != 0 {
-		if e = j.extendFixes(*extra); e != nil {
-			return e
+		if err = run.extendFixes(*extra); err != nil {
+			return err
 		}
 	}
-	j.RetryMissing = *retry
-	if e = checkHerdr(ctx); e != nil {
-		return e
+	run.RetryMissing = *retry
+	if err = checkHerdr(ctx); err != nil {
+		return err
 	}
 	if *detach {
-		return launchController(j)
+		return launchController(run)
 	}
-	return runController(ctx, j)
+	return runController(ctx, run)
 }
 
 func chefCLI(ctx context.Context, args []string) error {
-	c, goal, e := chefOptions(ctx, args)
-	if errors.Is(e, flag.ErrHelp) {
+	config, goal, err := chefOptions(ctx, args)
+	if errors.Is(err, flag.ErrHelp) {
 		return nil
 	}
-	if e != nil {
-		return e
+	if err != nil {
+		return err
 	}
-	return openChef(ctx, c, goal)
+	return openChef(ctx, config, goal)
 }
 
-func cli(ctx context.Context, a []string) error {
-	if len(a) == 0 {
-		a = []string{"chef"}
-	} else if strings.HasPrefix(a[0], "-") && a[0] != "-h" && a[0] != "--help" && a[0] != "--version" {
-		a = append([]string{"chef"}, a...)
+func cli(ctx context.Context, commandLine []string) error {
+	if len(commandLine) == 0 {
+		commandLine = []string{"chef"}
+	} else if strings.HasPrefix(commandLine[0], "-") && commandLine[0] != "-h" && commandLine[0] != "--help" && commandLine[0] != "--version" {
+		commandLine = append([]string{"chef"}, commandLine...)
 	}
-	name, args := a[0], a[1:]
+	name, args := commandLine[0], commandLine[1:]
 	switch {
 	case name == "version" || name == "--version":
 		fmt.Println(version)
@@ -668,14 +668,14 @@ func cli(ctx context.Context, a []string) error {
 	case name == "focus" && len(args) == 2:
 		return focusAgent(ctx, args[0], args[1])
 	case name == "questions" && len(args) == 1:
-		j, e := loadRun(args[0])
-		if e != nil {
-			return e
+		run, err := loadRun(args[0])
+		if err != nil {
+			return err
 		}
-		return j.printDecisions(true)
+		return run.printDecisions(true)
 	case name == "clarify" && len(args) == 1:
-		if e := checkHerdr(ctx); e != nil {
-			return e
+		if err := checkHerdr(ctx); err != nil {
+			return err
 		}
 		return clarify(args[0], os.Stdin)
 	case name == "wait" && len(args) == 1:
@@ -690,9 +690,9 @@ func main() {
 	defer stop()
 	if len(os.Args) == 2 && os.Args[1] == "_watch" {
 		_, _ = io.Copy(io.Discard, os.Stdin)
-		wake, e := watchChef(ctx, os.Stderr, 2*time.Second)
-		if e != nil {
-			fmt.Fprintln(os.Stderr, e)
+		wake, err := watchChef(ctx, os.Stderr, 2*time.Second)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		if wake {
@@ -700,8 +700,8 @@ func main() {
 		}
 		return
 	}
-	if e := cli(ctx, os.Args[1:]); e != nil {
-		fmt.Fprintln(os.Stderr, "kitchen:", e)
+	if err := cli(ctx, os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "kitchen:", err)
 		os.Exit(1)
 	}
 }

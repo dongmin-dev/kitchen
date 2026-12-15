@@ -66,7 +66,7 @@ Chef always starts with `high` reasoning effort, including when you choose anoth
 
 ## Quick start
 
-**You need** macOS on Apple Silicon, [Herdr](https://github.com/herdrdev/herdr) 0.9.5 or later, Git with an author identity, and the `claude`, `codex` and `gh` CLIs, each logged in. Use a recent Codex CLI with `codex delete` and paginated thread history. Kitchen has been tested with 0.177.4.
+**You need** macOS on Apple Silicon, [Herdr](https://github.com/herdrdev/herdr) 0.9.5 or later, Git with an author identity, and the `claude`, `codex` and `gh` CLIs, each logged in. Use a Codex CLI that has `codex delete`. Kitchen has been tested with 0.177.4.
 
 **Install** the latest release:
 
@@ -183,10 +183,10 @@ Start Kitchen in the folder that holds the repositories, for example `example/` 
 - `kitchen stop <id>` cancels a run. Finished task commits are kept, and the merged work stays on the local branch `kitchen-recovery/<id>` until it is published.
 - `kitchen resume --detach <id>` continues from the last checkpoint. Reviews and tests that already passed for the same commits are reused. Integration and UI checks always run again.
 - `kitchen resume --detach --extra-fixes 1 <id>` gives a run that used up its fix rounds one more, up to 10 in total.
-- Kitchen waits for Herdr to confirm that a turn started. If the input stalls, Kitchen checks the same pane again. It can submit the exact draft once or retry once on an unchanged empty prompt. It leaves dialogs and uncertain input to Chef. If an agent settles without a handoff for 30 seconds, Chef gets a diagnostic. A late handoff is still recoverable.
-- Use `kitchen resume --detach --retry-missing <id>` only after confirming the original assignment was abandoned. A missing agent alone cannot prove that it never started.
-- Workers that can still receive a fix or answer stay available. When a Codex pane is retired, Kitchen checks its worktree, assignment paths, conversation history and the session ID when available. It deletes only a matching thread by UUID. It leaves unrelated conversations and threads with extra user input alone. If deletion fails, `kitchen status <id>` shows the pending cleanup. Resuming the run or running `kitchen clean <id>` after completion retries it.
-- `kitchen clean <id>` cleans up a finished run and keeps its branch, pull request and records. Add `--discard` to throw away an unfinished run, including uncommitted work, and `--purge` to delete the records too.
+- If Kitchen cannot confirm that an agent received its prompt, or an agent goes idle for 30 seconds without handing anything back, the run stops and Chef looks into it. A handoff that arrives late is picked up on resume.
+- Resuming reassigns a task whose agent pane is gone. Add `--retry-missing` when the pane is still open but idle with nothing handed back, or for a Figma-only run.
+- When a Codex pane is retired, Kitchen deletes its conversation. If that fails, `kitchen status <id>` shows it as pending, and resuming the run or `kitchen clean <id>` tries again.
+- `kitchen clean <id>` cleans up a finished run and keeps its branch, pull request and records. Add `--discard` to throw away an unfinished run, including uncommitted work, and `--purge` to delete the records too. `--purge` goes ahead even when a Codex conversation could not be deleted.
 
 </details>
 

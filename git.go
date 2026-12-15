@@ -450,7 +450,10 @@ func (j *Job) cleanup(ctx context.Context, discard, purge bool) error {
 		}
 	}
 	if err := j.retryDeletes(ctx); err != nil {
-		return fmt.Errorf("Codex cleanup pending. Retry kitchen clean %s: %w", j.ID, err)
+		if !purge {
+			return fmt.Errorf("Codex cleanup pending. Retry kitchen clean %s: %w", j.ID, err)
+		}
+		fmt.Fprintln(os.Stderr, "Codex conversations left in place:", err)
 	}
 	if purge {
 		if !validID.MatchString(j.ID) || j.dir != filepath.Join(root(), j.ID) {

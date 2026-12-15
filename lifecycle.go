@@ -166,12 +166,14 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 		if err == nil && s != "idle" && s != "done" {
 			return fmt.Errorf("%s still %s, no replacement started", p.Name, s)
 		}
+		agentGone := err != nil
+		editsOnlyItsCheckout := !j.Plan.designOnly()
 		b, e := os.ReadFile(p.Pending)
 		if e != nil {
 			if !os.IsNotExist(e) {
 				return e
 			}
-			if !retry {
+			if !retry && !(agentGone && editsOnlyItsCheckout) {
 				return fmt.Errorf("%s has no handoff yet. Inspect before using resume --retry-missing", p.Name)
 			}
 		} else if p.Revision != "" && strings.HasPrefix(p.Role, "worker-") {

@@ -23,7 +23,6 @@ type panel struct {
 	Peers                                             map[string]string `json:",omitempty"`
 	Terminal                                          string            `json:",omitempty"`
 	CodexID                                           string            `json:",omitempty"`
-	Assignments                                       []string          `json:",omitempty"`
 	Recheck                                           bool
 	Pending, Revision                                 string
 	Role, Provider, Name, Workspace, Pane, State, Dir string
@@ -311,9 +310,6 @@ Result file: %s
 		if e != nil {
 			return e
 		}
-	}
-	if provider == "codex" {
-		p.Assignments = append(p.Assignments, filepath.Base(task))
 	}
 	if e = update("submitting"); e != nil {
 		return e

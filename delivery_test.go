@@ -49,8 +49,9 @@ func TestPromptDelivery(t *testing.T) {
 					t.Fatal(e, p)
 				}
 				t.Setenv("MODE", "disappeared")
-				if err := j.reconcile(t.Context(), false); err == nil || !strings.Contains(err.Error(), "--retry-missing") {
-					t.Fatal("lost agent silently retried", err)
+				must(t, j.reconcile(t.Context(), false))
+				if panels(j)[0].Pending != "" {
+					t.Fatal("vanished agent still holds its assignment")
 				}
 			} else {
 				must(t, e)

@@ -50,7 +50,7 @@ func TestCodexCleanup(t *testing.T) {
 		mode             string
 		deleted, pending bool
 	}{
-		{"no-session", true, false}, {"continued", false, false}, {"foreign", false, false},
+		{"no-session", true, false},
 		{"ambiguous", false, true}, {"in-progress", false, true}, {"lookup-error", false, true},
 		{"delete-error", false, true}, {"close-error", false, false},
 	} {
@@ -65,7 +65,7 @@ func TestCodexCleanup(t *testing.T) {
 				must(t, j.agent(t.Context(), dir, "worker-2", "codex", "high", "Implement only task 2: write b", reportSchema, &r))
 			}
 			ps := panels(j)
-			if len(ps) != 1 || len(ps[0].Assignments) != 2 {
+			if len(ps) != 1 {
 				t.Fatal(ps)
 			}
 			p := ps[0]
@@ -106,14 +106,14 @@ func TestCodexCleanup(t *testing.T) {
 	}
 }
 
-func TestCleanRetainsFailedDeletion(t *testing.T) {
+func TestPurgeOutranksFailedDeletion(t *testing.T) {
 	fixture(t, "worker-error")
 	j, e := start(t, "--local")
 	if e == nil {
 		t.Fatal("expected worker error")
 	}
 	t.Setenv("MODE", "delete-error")
-	if e = j.cleanup(t.Context(), true, true); e == nil || !strings.Contains(e.Error(), "Codex cleanup pending") {
+	if e = j.cleanup(t.Context(), true, false); e == nil || !strings.Contains(e.Error(), "Codex cleanup pending") {
 		t.Fatal(e)
 	}
 	after, e := load(j.ID)
@@ -121,44 +121,35 @@ func TestCleanRetainsFailedDeletion(t *testing.T) {
 	if after.Phase != "cleaned" || len(panels(after)) != 0 {
 		t.Fatal(after)
 	}
-	t.Setenv("MODE", "")
 	must(t, after.cleanup(t.Context(), false, true))
 	if _, e = os.Stat(j.dir); !os.IsNotExist(e) {
-		t.Fatal("purge failed after retry", e)
+		t.Fatal("failed Codex deletion blocked the purge", e)
 	}
 }
 
-func TestCodexOwnership(t *testing.T) {
+func TestCodexThreadSelection(t *testing.T) {
 	dir := t.TempDir()
 	p := panel{Dir: dir, CodexID: "01111111-1111-7111-8111-111111111111"}
-	prompts := map[string]bool{"assignment": true}
-	thread := codexThread{ID: p.CodexID, Cwd: dir, Source: "cli", Originator: "codex-tui", Preview: "assignment"}
-	if !thread.matches(p, prompts) {
+	thread := codexThread{ID: p.CodexID, Cwd: dir}
+	if !thread.startedIn(p, []string{dir}) {
 		t.Fatal("missing match")
 	}
 	for _, mutate := range []func(*codexThread){
 		func(x *codexThread) { x.ID = "01234567-0000-7000-8000-123456789abc" },
-		func(x *codexThread) { x.Preview = "personal" },
 		func(x *codexThread) { x.Cwd = filepath.Dir(dir) },
 		func(x *codexThread) { x.ForkedFromID = "fork" },
 		func(x *codexThread) { x.AttachedToThreadID = "attached" },
 		func(x *codexThread) { x.ParentThreadID = "child" },
-		func(x *codexThread) { x.ProjectID = "project" },
-		func(x *codexThread) { x.Section = "section" },
-		func(x *codexThread) { x.Source = "appServer" },
-		func(x *codexThread) { x.Originator = "desktop" },
-		func(x *codexThread) { x.Ephemeral = true },
-		func(x *codexThread) { x.IsPinned = true },
 	} {
 		changed := thread
 		mutate(&changed)
-		if changed.matches(p, prompts) {
+		if changed.startedIn(p, []string{dir}) {
 			t.Errorf("accepted %#v", changed)
 		}
 	}
 	p.CodexID = ""
 	thread.ID = "session-name"
-	if thread.matches(p, prompts) {
+	if thread.startedIn(p, []string{dir}) {
 		t.Fatal("unsafe fallback without UUID")
 	}
 }

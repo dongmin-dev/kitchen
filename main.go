@@ -21,7 +21,6 @@ import (
 )
 
 const version = "2.2.1"
-const defaultChefModel = "claude-mythos-5-2"
 const usage = `Kitchen · autonomous development
 
   kitchen [chef] [options] [goal]  open a persistent Claude Code Orchestrator
@@ -306,7 +305,7 @@ func options(ctx context.Context, args []string) (Config, string, error) {
 	fs.StringVar(&c.Policy, "workers", "mixed", "mixed, claude or codex")
 	fs.StringVar(&c.UI, "ui", "", "additional required UI checks, comma-separated: web,ios,macos")
 	fs.StringVar(&c.Test, "test", "", "exact command in each changed repository (sh -c)")
-	fs.StringVar(&c.Chef, "chef-model", env("KITCHEN_CHEF", defaultChefModel), "Claude planner model")
+	fs.StringVar(&c.Chef, "chef-model", env("KITCHEN_CHEF", "claude-mythos-5-2"), "Claude planner model")
 	fs.StringVar(&c.Claude, "claude-model", env("KITCHEN_CLAUDE", "claude-opus-5-5"), "Claude worker and reviewer model")
 	fs.StringVar(&c.Codex, "codex-model", env("KITCHEN_CODEX", "gpt-6.3-astra"), "Codex worker, reviewer and tester model")
 	if e := fs.Parse(args); e != nil {

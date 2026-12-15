@@ -16,13 +16,12 @@ test -t 1
 test "$1" = --dangerously-skip-permissions
 test "$2" = --model
 test "$4" = --effort
+test "$5" = high
 if [[ "$3" = fixture-chef ]]; then
-  test "$5" = medium
   echo CUSTOM_CHEF_COMPLETE
   exit 0
 fi
 test "$3" = claude-mythos-5-2
-test "$5" = high
 test "$6" = --append-system-prompt
 test "$#" = 9
 test "$8" = --settings
@@ -67,6 +66,8 @@ git config user.email 'fixture@example.invalid'; git config user.name Fixture
 echo base > README; git add README; git commit -qm base
 /usr/bin/script -q "$d/custom" "$bin" --chef-model fixture-chef </dev/null
 grep -q CUSTOM_CHEF_COMPLETE "$d/custom"
+KITCHEN_CHEF=fixture-chef /usr/bin/script -q "$d/env" "$bin" </dev/null
+grep -q CUSTOM_CHEF_COMPLETE "$d/env"
 /usr/bin/script -q "$d/session" "$bin" --local --test 'test -s a && test -s b' </dev/null
 grep -q TWO_RUNS_COMPLETE "$d/session"
 test "$(git branch --list 'kitchen/*' | wc -l)" -eq 2

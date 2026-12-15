@@ -85,11 +85,7 @@ func openChef(ctx context.Context, c Config, goal string) error {
 		builder = "this machine"
 	}
 	policy := fmt.Sprintf("workers=%s, automatically open PRs=%t, extra required UI=%s, Figma forced=%t, Expo iOS builder=%s", c.Policy, !c.Local, c.UI, c.Figma, builder)
-	effort := "medium"
-	if c.Chef == defaultChefModel {
-		effort = "high"
-	}
-	args := []string{"claude", "--dangerously-skip-permissions", "--model", c.Chef, "--effort", effort, "--append-system-prompt", p.prompt(policy, c.Jobs)}
+	args := []string{"claude", "--dangerously-skip-permissions", "--model", c.Chef, "--effort", "high", "--append-system-prompt", p.prompt(policy, c.Jobs)}
 	settings, e := chefHooks(exe)
 	if e != nil {
 		return e

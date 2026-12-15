@@ -57,7 +57,7 @@ flowchart LR
 
 | Role | Default model |
 | --- | --- |
-| Chef | `claude-mythos-5-2` |
+| Chef | `claude-mythos-5-2` with `high` reasoning effort |
 | Workers and reviewers | `claude-opus-5-5` and `gpt-6.3-astra` |
 | Tester and UI checks | `gpt-6.3-astra` |
 | Designer | `claude-opus-5-5` |

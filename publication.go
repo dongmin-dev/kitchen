@@ -119,6 +119,9 @@ func (j *Job) publish(ctx context.Context) error {
 		}
 	}
 	j.trimWorkers(ctx, true)
+	if err := j.retryDeletes(ctx); err != nil {
+		fmt.Println("Codex cleanup pending:", err)
+	}
 	for _, r := range j.targets() {
 		r.dropPins(ctx)
 	}

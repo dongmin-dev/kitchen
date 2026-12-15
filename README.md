@@ -66,7 +66,7 @@ Chef always starts with `high` reasoning effort, including when you choose anoth
 
 ## Quick start
 
-**You need** macOS on Apple Silicon, [Herdr](https://github.com/herdrdev/herdr) 0.9.5 or later, Git with an author identity, and the `claude`, `codex` and `gh` CLIs, each logged in.
+**You need** macOS on Apple Silicon, [Herdr](https://github.com/herdrdev/herdr) 0.9.5 or later, Git with an author identity, and the `claude`, `codex` and `gh` CLIs, each logged in. Use a recent Codex CLI with `codex delete` and paginated thread history. Kitchen has been tested with 0.177.4.
 
 **Install** the latest release:
 
@@ -96,6 +96,8 @@ Then tell Chef what you want, for example:
 
 > [!WARNING]
 > Kitchen starts Claude Code with `--dangerously-skip-permissions` and Codex with `--dangerously-bypass-approvals-and-sandbox`. Agents can do anything your account can do. Use Kitchen on repositories and machines you trust.
+>
+> Kitchen permanently deletes its Codex worker and check conversations when it retires their panes. This includes any subagents those conversations spawned. Kitchen keeps its run reports, handoffs and evidence until you explicitly purge them.
 
 > [!TIP]
 > `kitchen --local` starts from your current `HEAD` and leaves the result on a local `kitchen/<run-id>` branch, with no push and no pull request.
@@ -112,7 +114,7 @@ Then tell Chef what you want, for example:
 | `kitchen questions <id>` | Show what workers asked and what Chef decided |
 | `kitchen stop <id>` | Cancel a run and keep its work |
 | `kitchen resume --detach <id>` | Continue a stopped or blocked run |
-| `kitchen clean <id>` | Remove the worktrees and panes of a finished run |
+| `kitchen clean <id>` | Remove finished worktrees and panes and retry pending Codex deletions |
 | `kitchen build --out <path> -- <command>` | Build the committed `HEAD`, here or on an SSH builder |
 | `kitchen doctor` | Check tools, logins and the optional builder |
 
@@ -181,7 +183,9 @@ Start Kitchen in the folder that holds the repositories, for example `example/` 
 - `kitchen stop <id>` cancels a run. Finished task commits are kept, and the merged work stays on the local branch `kitchen-recovery/<id>` until it is published.
 - `kitchen resume --detach <id>` continues from the last checkpoint. Reviews and tests that already passed for the same commits are reused. Integration and UI checks always run again.
 - `kitchen resume --detach --extra-fixes 1 <id>` gives a run that used up its fix rounds one more, up to 10 in total.
-- `kitchen resume --detach --retry-missing <id>` reassigns a task whose agent went idle without handing anything back.
+- Kitchen waits for Herdr to confirm that a turn started. If the input stalls, Kitchen checks the same pane again. It can submit the exact draft once or retry once on an unchanged empty prompt. It leaves dialogs and uncertain input to Chef. If an agent settles without a handoff for 30 seconds, Chef gets a diagnostic. A late handoff is still recoverable.
+- Use `kitchen resume --detach --retry-missing <id>` only after confirming the original assignment was abandoned. A missing agent alone cannot prove that it never started.
+- Workers that can still receive a fix or answer stay available. When a Codex pane is retired, Kitchen checks its worktree, assignment paths, conversation history and the session ID when available. It deletes only a matching thread by UUID. It leaves unrelated conversations and threads with extra user input alone. If deletion fails, `kitchen status <id>` shows the pending cleanup. Resuming the run or running `kitchen clean <id>` after completion retries it.
 - `kitchen clean <id>` cleans up a finished run and keeps its branch, pull request and records. Add `--discard` to throw away an unfinished run, including uncommitted work, and `--purge` to delete the records too.
 
 </details>
@@ -233,7 +237,7 @@ herdr plugin pane open --plugin dongmin.kitchen --entrypoint board
 
 <br>
 
-Go 1.24 or later is required. The tests use throwaway repositories and stand-in CLIs, so they call no models and open no pull requests.
+Building requires Go 1.24 or later. The tests also use Python 3 for the Codex CLI fixture. They use throwaway repositories and stand-in CLIs, so they call no models and open no pull requests.
 
 ```sh
 go vet ./...

@@ -5,6 +5,7 @@ test -x "$bin"
 d="$(mktemp -d "${TMPDIR:-/tmp}/chef.XXXXXX")"
 trap 'rm -rf -- "$d"' EXIT
 export HOME="$d" KITCHEN_STATE_DIR="$d/.codex/worktrees/chef" TRACE="$d/trace" MODE=pair PATH="$d:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+cp testdata/codex.py "$d/codex"; chmod +x "$d/codex"
 cp testdata/herdr.sh "$d/herdr";chmod +x "$d/herdr"
 export HERDR_ENV=1 HERDR_BIN_PATH="$d/herdr"
 unset KITCHEN_CHEF
@@ -72,3 +73,4 @@ grep -q CUSTOM_CHEF_COMPLETE "$d/env"
 grep -q TWO_RUNS_COMPLETE "$d/session"
 test "$(git branch --list 'kitchen/*' | wc -l)" -eq 2
 test "$(git worktree list | wc -l)" -eq 1
+test "$(grep -c '^agent start .* --kind codex ' "$TRACE.herdr")" -eq "$(wc -l < "$TRACE.deletes")"

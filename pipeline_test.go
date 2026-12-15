@@ -31,18 +31,11 @@ func read(t *testing.T, path string) string {
 func fixture(t *testing.T, mode string) {
 	t.Helper()
 	d := t.TempDir()
-	for _, agent := range []string{"claude", "codex", "gh", "herdr", "project-agent.sh"} {
-		file := "agent"
-		if agent == "herdr" {
-			file = "herdr"
-		}
-		if agent == "project-agent.sh" {
-			file = "project-agent"
-		}
-		if agent == "gh" {
-			file = "gh"
-		}
-		must(t, os.WriteFile(filepath.Join(d, agent), []byte(read(t, "testdata/"+file+".sh")), 0700))
+	for agent, file := range map[string]string{
+		"claude": "agent.sh", "codex": "codex.py", "gh": "gh.sh",
+		"herdr": "herdr.sh", "project-agent.sh": "project-agent.sh",
+	} {
+		must(t, os.WriteFile(filepath.Join(d, agent), []byte(read(t, "testdata/"+file)), 0700))
 	}
 	repo := filepath.Join(d, "repo with spaces")
 	must(t, os.Mkdir(repo, 0700))

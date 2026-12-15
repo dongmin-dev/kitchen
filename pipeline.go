@@ -246,6 +246,9 @@ func (j *Job) run(ctx context.Context) error {
 	if j.Plan == nil {
 		return errors.New("no plan supplied by the Orchestrator")
 	}
+	if err := j.retryDeletes(ctx); err != nil {
+		fmt.Println("Codex cleanup pending:", err)
+	}
 	if err := j.checkProject(ctx); err != nil {
 		return err
 	}

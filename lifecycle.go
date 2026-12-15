@@ -25,33 +25,42 @@ func (j *Job) releaseTree(ctx context.Context, dir string) {
 	}
 }
 
-func (j *Job) retire(ctx context.Context, p panel) bool {
-	if p.State != "finished" {
-		return false
-	}
+// Persist closure before touching conversation history. Never hold the layout
+// mutex while calling Codex, so independent checks can open and retire panes.
+func (j *Job) closePanel(ctx context.Context, p *panel, discard bool) error {
 	j.panes.mu.Lock()
 	defer j.panes.mu.Unlock()
 	state, err := p.observe(ctx)
 	if err != nil {
 		if !strings.Contains(err.Error(), "agent_not_found") {
-			return false
+			return err
 		}
 	} else {
-		if state != "idle" && state != "done" {
-			return false
+		if state != "idle" && state != "done" && !(discard && state == "blocked") {
+			return fmt.Errorf("panel %s is %s, leaving it open", p.Pane, state)
 		}
 		if _, err = herdr(ctx, "pane", "close", p.Pane); err != nil {
-			fmt.Println("Retained pane:", err)
-			return false
+			return err
 		}
 	}
 	if j.panes.half == p.Pane {
 		j.panes.half = ""
 	}
+	p.DeletePending = p.Provider == "codex" && codexRole.MatchString(p.Role) && (err == nil || p.State == "finished")
 	p.State = "closed"
-	if e := save(p.path, p); e != nil {
-		fmt.Println(e)
+	return save(p.path, p)
+}
+
+func (j *Job) retire(ctx context.Context, p panel) bool {
+	if p.State != "finished" || p.Pending != "" {
 		return false
+	}
+	if err := j.closePanel(ctx, &p, false); err != nil {
+		fmt.Println("Retained pane:", err)
+		return false
+	}
+	if err := j.deleteThread(ctx, p); err != nil {
+		fmt.Printf("Codex cleanup pending for %s (kitchen clean %s): %v\n", p.Name, j.ID, err)
 	}
 	return true
 }
@@ -164,7 +173,8 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 			if !os.IsNotExist(e) {
 				return e
 			}
-			if !retry && (err == nil || j.Plan.designOnly()) {
+			// A missing agent is not proof that its assignment was never run.
+			if !retry {
 				return fmt.Errorf("%s has no handoff yet. Inspect before using resume --retry-missing", p.Name)
 			}
 		} else if p.Revision != "" && strings.HasPrefix(p.Role, "worker-") {

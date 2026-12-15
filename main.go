@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const version = "2.2.1"
+const version = "2.3.0"
 const usage = `Kitchen · autonomous development
 
   kitchen [chef] [options] [goal]  open a persistent Claude Code Orchestrator
@@ -34,7 +34,7 @@ const usage = `Kitchen · autonomous development
   kitchen board [id]              live run list or individual agent progress
   kitchen resume [--detach] [--extra-fixes N] [--retry-missing] id    resume an interrupted or blocked run
   kitchen stop id                 request cancellation, retain checkpoints
-  kitchen clean [--discard] [--purge] id   remove completed worktrees, discard interrupted work, optionally remove records
+  kitchen clean [--discard] [--purge] id   retire panes, delete their Codex threads and remove worktrees
   kitchen build [--host HOST] --out PATH -- COMMAND   build committed HEAD
   kitchen cache [--host HOST] [--clear NAME]  inspect or clear a remote SSD cache
   kitchen doctor [--build-host HOST]  check tools, authentication and optional SSH builder
@@ -182,6 +182,11 @@ func status(id string) error {
 			}
 		}
 		printPanels(j)
+		for _, p := range panelRecords(j, true) {
+			if p.DeletePending {
+				fmt.Printf("  Codex cleanup pending for %s (retry with kitchen clean %s after the run)\n", p.Name, j.ID)
+			}
+		}
 		if e := j.printDecisions(false); e != nil {
 			return e
 		}

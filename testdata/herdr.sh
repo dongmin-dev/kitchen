@@ -19,7 +19,11 @@ case "$1 $2" in
    echo "$cwd" > "$store/w1:p$$"
    printf '{"result":{"workspace":{"workspace_id":"w1"},"%s":{"pane_id":"w1:p%s"}}}\n' "$prefix" "$$"
    exit 0 ;;
- "pane rename"|"pane close") test -f "$store/$3"; exit 0 ;;
+ "pane rename") test -f "$store/$3"; exit 0 ;;
+ "pane close")
+   test -f "$store/$3"
+   if [ "${MODE:-}" = close-error ]; then exit 1; fi
+   touch "$store/$3.closed"; exit 0 ;;
  "agent start")
    test "$4" = "--kind" && test "$6" = "--pane" && test "${10}" = "--"
    case " $* " in *" -p "*|*" exec "*|*" --output-format "*|*" --json "*) exit 50;; esac
@@ -30,19 +34,76 @@ case "$1 $2" in
    esac
    echo "$7" > "$store/$3.id"
    echo "$5" > "$store/$3.kind"
+   echo "00000000-0000-7000-8000-${3##*-}" > "$store/$3.uuid"
    exit 0 ;;
  "agent get")
    id=$(cat "$store/$3.id")
+   agent=$(cat "$store/$3.kind")
+   cwd=$(cat "$store/$id")
+   uuid=$(cat "$store/$3.uuid")
    if [ "${MODE:-}" = replaced ]; then id="w9:p8"; fi
-   state=idle
+   state=idle; ready=true; seq=1; session=""
+   if [ "$agent" = codex ] && [ "${MODE:-}" != no-session ]; then
+     session=$(printf ',"agent_session":{"agent":"codex","kind":"id","value":"%s"}' "$uuid")
+   fi
+   if [ "${MODE:-}" = warming ] && [ ! -e "$store/$3.ready" ];then
+      ready=false; touch "$store/$3.ready"
+   fi
+   if [ "${MODE:-}" = ready-unknown ] && [ ! -e "$store/$3.attempt" ]; then state=unknown; fi
+   if [ -e "$store/$3.attempt" ]; then
+     case "${MODE:-}" in
+       stalled-dialog) state=blocked ;;
+       stalled-replaced) id="w9:p8" ;;
+       stalled-session) session=',"agent_session":{"agent":"codex","kind":"id","value":"00000000-0000-7000-8000-ffffffffffff"}' ;;
+       stalled-activity) seq=3 ;;
+       disappeared) echo agent_not_found >&2; exit 1 ;;
+     esac
+   fi
    if [ "${MODE:-}" = dialog ]; then state=blocked; fi
    if [ -f "$store/$3.busy" ]; then state=working; fi
-   printf '{"result":{"agent":{"name":"%s","pane_id":"%s","agent_status":"%s"}}}\n' "$3" "$id" "$state"
+   printf '{"result":{"agent":{"name":"%s","pane_id":"%s","terminal_id":"t-%s","agent":"%s","cwd":"%s","agent_status":"%s","interactive_ready":%s,"state_change_seq":%s%s}}}\n' "$3" "$id" "$3" "$agent" "$cwd" "$state" "$ready" "$seq" "$session"
    exit 0 ;;
- "agent focus"|"agent send-keys") test -f "$store/$3.id"; exit 0 ;;
- "agent prompt")
+ "agent read")
+   id=$(cat "$store/$3.id")
+   symbol=❯
+   if [ "$(cat "$store/$3.kind")" = codex ]; then symbol=›; fi
+   draft=""
+   if [ -e "$store/$3.attempt" ]; then
+     case "${MODE:-}" in
+       stalled-draft) draft=$(sed 's/"/\\"/g' "$store/$3.attempt") ;;
+       stalled-other) draft="unrelated input" ;;
+     esac
+   fi
+   printf '{"result":{"read":{"pane_id":"%s","text":"──────\\n%s %s\\n──────"}}}\n' "$id" "$symbol" "$draft"
+   exit 0 ;;
+ "agent focus") test -f "$store/$3.id"; exit 0 ;;
+ "agent prompt"|"agent send-keys")
+   if [ "$2" = send-keys ]; then
+     test -f "$store/$3.id"
+     if [ "$4" = esc ]; then exit 0; fi
+     test "$4" = enter
+     test "$MODE" = stalled-draft
+     set -- "$1" "$2" "$3" "$(cat "$store/$3.attempt")"
+   else
+     test "$5 $6 $7 $8 $9 ${10} ${11}" = "--wait --until working --until blocked --timeout 12000"
+     if [ "${MODE:-}" = warming ]; then test -e "$store/$3.ready"; fi
+     if [ ! -e "$store/$3.attempt" ]; then
+       echo "$4" > "$store/$3.attempt"
+       case "${MODE:-}" in
+         not-ready) echo agent_not_ready >&2; exit 1 ;;
+         uncertain) echo timeout >&2; exit 1 ;;
+         stalled-late) : ;;
+         stalled-*) echo agent_prompt_stalled >&2; exit 1 ;;
+       esac
+     elif [ "${MODE:-}" = stalled-repeat ]; then
+       echo agent_prompt_stalled >&2; exit 1
+     fi
+   fi
    agent=$(cat "$store/$3.kind")
-   cd "$(cat "$store/$(cat "$store/$3.id")")"
+   id=$(cat "$store/$3.id")
+   cd "$(cat "$store/$id")"
+   echo "$4" >> "$store/$3.prompts"
+   printf '{"result":{"agent":{"name":"%s","pane_id":"%s","terminal_id":"t-%s","agent":"%s","agent_status":"working"}}}\n' "$3" "$id" "$3" "$agent"
    task=$(printf '%s' "$4" | cut -d '"' -f2)
    prompt=$(cat "$task")
    out=$(sed -n 's/^Result file: //p' "$task" | tail -1)
@@ -161,3 +222,4 @@ if [ -n "$ids" ] && [ "$MODE" != late-missing ]; then
 else
   printf '%s\n' "$reply" > "$out"
 fi
+if [ "${MODE:-}" = stalled-late ]; then echo agent_prompt_stalled >&2; exit 1; fi

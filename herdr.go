@@ -19,7 +19,11 @@ type layout struct {
 	workspace, half, group string
 }
 type panel struct {
+	DeletePending                                     bool              `json:",omitempty"`
 	Peers                                             map[string]string `json:",omitempty"`
+	Terminal                                          string            `json:",omitempty"`
+	CodexID                                           string            `json:",omitempty"`
+	Assignments                                       []string          `json:",omitempty"`
 	Recheck                                           bool
 	Pending, Revision                                 string
 	Role, Provider, Name, Workspace, Pane, State, Dir string
@@ -29,10 +33,17 @@ type paneID struct {
 	ID string `json:"pane_id"`
 }
 type agentInfo struct {
-	Dir   string `json:"cwd"`
-	Name  string `json:"name"`
-	Pane  string `json:"pane_id"`
-	State string `json:"agent_status"`
+	Terminal   string                              `json:"terminal_id"`
+	Kind       string                              `json:"agent"`
+	Ready      bool                                `json:"interactive_ready"`
+	Launching  bool                                `json:"launch_pending"`
+	Sequence   uint64                              `json:"state_change_seq"`
+	Completion uint64                              `json:"completion_seq"`
+	Session    struct{ Agent, Kind, Value string } `json:"agent_session"`
+	Dir        string                              `json:"cwd"`
+	Name       string                              `json:"name"`
+	Pane       string                              `json:"pane_id"`
+	State      string                              `json:"agent_status"`
 }
 type response struct {
 	Result struct {
@@ -42,6 +53,10 @@ type response struct {
 		Root  paneID    `json:"root_pane"`
 		Pane  paneID    `json:"pane"`
 		Agent agentInfo `json:"agent"`
+		Read  struct {
+			Pane string `json:"pane_id"`
+			Text string `json:"text"`
+		} `json:"read"`
 	} `json:"result"`
 }
 
@@ -54,7 +69,8 @@ func herdr(ctx context.Context, a ...string) (response, error) {
 	if e != nil {
 		return r, e
 	}
-	if a[0]+" "+a[1] == "workspace create" || a[0]+" "+a[1] == "tab create" || a[0]+" "+a[1] == "pane split" || a[0]+" "+a[1] == "agent get" {
+	switch a[0] + " " + a[1] {
+	case "workspace create", "tab create", "pane split", "agent get", "agent prompt", "agent read":
 		if e = json.Unmarshal([]byte(raw), &r); e != nil {
 			return r, fmt.Errorf("Herdr %s %s: %w", a[0], a[1], e)
 		}
@@ -115,16 +131,31 @@ func (j *Job) openPanel(ctx context.Context, dir string, p *panel) error {
 	_, e := herdr(ctx, "pane", "rename", p.Pane, label)
 	return e
 }
-func (p *panel) observe(ctx context.Context) (string, error) {
+func (p *panel) inspect(ctx context.Context) (agentInfo, error) {
 	r, e := herdr(ctx, "agent", "get", p.Name)
 	if e != nil {
-		return "", e
+		return agentInfo{}, e
 	}
 	a := r.Result.Agent
-	if a.Pane != p.Pane || a.Name != p.Name || (p.Dir != "" && a.Dir != "" && a.Dir != p.Dir) {
-		return "", fmt.Errorf("Herdr agent identity changed for %s", p.Name)
+	return a, p.identify(a)
+}
+func (p *panel) identify(a agentInfo) error {
+	if a.Pane != p.Pane || a.Name != p.Name || a.Kind != p.Provider || (p.Terminal != "" && a.Terminal != p.Terminal) ||
+		(p.Dir != "" && a.Dir != "" && !sameDir(a.Dir, p.Dir)) {
+		return fmt.Errorf("Herdr agent identity changed for %s", p.Name)
 	}
-	return a.State, nil
+	p.Terminal = a.Terminal
+	if s := a.Session; p.Provider == "codex" && s.Agent == "codex" && s.Kind == "id" && s.Value != "" {
+		if p.CodexID != "" && p.CodexID != s.Value {
+			return fmt.Errorf("Codex session changed for %s", p.Name)
+		}
+		p.CodexID = s.Value
+	}
+	return nil
+}
+func (p *panel) observe(ctx context.Context) (string, error) {
+	a, e := p.inspect(ctx)
+	return a.State, e
 }
 func (p *panel) interrupt() {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -134,11 +165,14 @@ func (p *panel) interrupt() {
 	}
 }
 func panels(j *Job) []panel {
+	return panelRecords(j, false)
+}
+func panelRecords(j *Job, closed bool) []panel {
 	paths, _ := filepath.Glob(j.path("panel-*.json"))
 	var result []panel
 	for _, path := range paths {
 		var p panel
-		if b, e := os.ReadFile(path); e == nil && json.Unmarshal(b, &p) == nil && p.State != "closed" {
+		if b, e := os.ReadFile(path); e == nil && json.Unmarshal(b, &p) == nil && (p.State == "closed") == closed {
 			p.path = path
 			result = append(result, p)
 		}
@@ -266,41 +300,44 @@ Result file: %s
 			return e
 		}
 	}
+	ready, e := p.waitReady(ctx, !reuse)
+	if e != nil {
+		return e
+	}
+	p.Pending = result
+	p.Recheck = j.Phase == "confirming decisions"
+	if strings.HasPrefix(name, "worker-") {
+		p.Revision, e = git(ctx, dir, "rev-parse", "HEAD")
+		if e != nil {
+			return e
+		}
+	}
+	if provider == "codex" {
+		p.Assignments = append(p.Assignments, filepath.Base(task))
+	}
+	if e = update("submitting"); e != nil {
+		return e
+	}
+	submitted = true
+	if e = p.deliver(ctx, ready, assignmentPrompt(name, task)); e != nil {
+		return e
+	}
+	if e = update("sent"); e != nil {
+		return e
+	}
+	var idleSince time.Time
 	for {
 		state, e := p.observe(ctx)
 		if e != nil {
 			return e
 		}
 		if state == "blocked" {
-			return errors.New("Herdr reported an interactive dialog. Orchestrator must diagnose the prerequisite. No answer was sent")
+			return errDialog
 		}
 		if e = update(state); e != nil {
 			return e
 		}
 		if state == "idle" || state == "done" {
-			if !submitted {
-				summary := strings.Join(strings.Fields(j.Goal), " ")
-				text := fmt.Sprintf("Kitchen · %s. Read the assignment in %q and carry it out now, including the JSON result file. Goal preview: %.180s", name, task, summary)
-				p.Pending = result
-				p.Recheck = j.Phase == "confirming decisions"
-				if strings.HasPrefix(name, "worker-") {
-					p.Revision, e = git(ctx, dir, "rev-parse", "HEAD")
-					if e != nil {
-						return e
-					}
-				}
-				if e = update("submitting"); e != nil {
-					return e
-				}
-				if _, e = herdr(ctx, "agent", "prompt", p.Name, text); e != nil {
-					return e
-				}
-				submitted = true
-				if e = update("sent"); e != nil {
-					return e
-				}
-				continue
-			}
 			data, e := os.ReadFile(result)
 			if e == nil {
 				if e = decode(data, out); e != nil {
@@ -317,6 +354,13 @@ Result file: %s
 			if !os.IsNotExist(e) {
 				return e
 			}
+			if idleSince.IsZero() {
+				idleSince = time.Now()
+			} else if time.Since(idleSince) >= 30*time.Second {
+				return errors.New("agent settled without a handoff. Orchestrator must inspect before using resume --retry-missing")
+			}
+		} else {
+			idleSince = time.Time{}
 		}
 		if e = delay(ctx, 1500*time.Millisecond); e != nil {
 			return e
@@ -326,21 +370,7 @@ Result file: %s
 
 func (j *Job) closePanels(ctx context.Context, discard bool) error {
 	for _, p := range panels(j) {
-		state, e := p.observe(ctx)
-		if e != nil {
-			if strings.Contains(e.Error(), "agent_not_found") {
-				continue
-			}
-			return e
-		}
-		if state != "idle" && state != "done" && !(discard && state == "blocked") {
-			return fmt.Errorf("panel %s is %s, leaving it open", p.Pane, state)
-		}
-		if _, e = herdr(ctx, "pane", "close", p.Pane); e != nil {
-			return e
-		}
-		p.State = "closed"
-		if e = save(p.path, p); e != nil {
+		if e := j.closePanel(ctx, &p, discard); e != nil {
 			return e
 		}
 	}

@@ -10,6 +10,7 @@ unset KITCHEN_BUILD_HOST
 export HERDR_ENV=1 HERDR_BIN_PATH="$d/herdr" KITCHEN_CHEF=claude-mythos-5-2
 mkdir -p "$KITCHEN_STATE_DIR" "$d/parent/notes"
 echo mac-mini > "$KITCHEN_STATE_DIR/build-host"
+cp testdata/codex.py "$d/codex"; chmod +x "$d/codex"
 cp testdata/herdr.sh "$d/herdr"
 cp testdata/gh.sh "$d/gh"
 cp testdata/project-agent.sh "$d/project-agent.sh"
@@ -60,6 +61,8 @@ test ! -e .git
 test "$(grep -c '^chef$' "$TRACE")" = 1
 test "$(grep -c '^workspace create' "$TRACE.herdr")" = 1
 test "$(grep -c '^created ' "$TRACE")" = 3
+test "$(grep -c '^agent start .* --kind codex ' "$TRACE.herdr")" -eq "$(wc -l < "$TRACE.deletes")"
+grep -q '^k-r0-integration-' "$TRACE.deletes"
 for name in one 'two words' zeta; do
   test "$(git -C "$name" branch --list 'kitchen/*' | wc -l)" -eq 1
   test "$(git -C "$name" worktree list | wc -l)" -eq 1

@@ -449,6 +449,9 @@ func (j *Job) cleanup(ctx context.Context, discard, purge bool) error {
 			return e
 		}
 	}
+	if err := j.retryDeletes(ctx); err != nil {
+		return fmt.Errorf("Codex cleanup pending. Retry kitchen clean %s: %w", j.ID, err)
+	}
 	if purge {
 		if !validID.MatchString(j.ID) || j.dir != filepath.Join(root(), j.ID) {
 			return errors.New("invalid run path")

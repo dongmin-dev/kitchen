@@ -27,12 +27,12 @@ func TestFigmaOnlyPlan(t *testing.T) {
 		func(p *Plan, c *Config) { p.Web = "home" },
 		func(p *Plan, c *Config) { p.IOS = "tap" },
 		func(p *Plan, c *Config) { p.Mac = "click" },
-		func(p *Plan, c *Config) { c.UI = "web" },
-		func(p *Plan, c *Config) { c.Test = "false" },
+		func(p *Plan, c *Config) { c.RequiredUI = "web" },
+		func(p *Plan, c *Config) { c.TestCommand = "false" },
 		func(p *Plan, c *Config) { p.Tasks = []Task{{Agent: "codex", Task: "build"}}; p.Web = "home" },
 		func(p *Plan, c *Config) { p.Tasks = []Task{{Agent: "codex", Task: "build", NeedsDesign: true}} },
 	} {
-		p, j := figmaPlan(), &Job{}
+		p, j := figmaPlan(), &Run{}
 		change(&p, &j.Config)
 		if j.setPlan(p) == nil {
 			t.Errorf("accepted %+v with %+v", p, j.Config)
@@ -42,15 +42,15 @@ func TestFigmaOnlyPlan(t *testing.T) {
 
 func TestFigmaOnlySingleRepository(t *testing.T) {
 	fixture(t, "design")
-	p, e := discover(t.Context(), ".")
+	p, e := discoverProject(t.Context(), ".")
 	must(t, e)
 	plan := figmaPlan()
 	plan.Design = "Create a new design"
-	refs := g(t, "show-ref")
-	j := projectJob(t, p, plan, "--figma", "--workers", "codex")
+	refs := gitOutput(t, "show-ref")
+	j := projectRun(t, p, plan, "--figma", "--workers", "codex")
 	must(t, runController(t.Context(), j))
 	j = reloaded(t, j)
-	if j.Phase != "done" || j.Base != "" || j.Candidate != "" || j.Saved != "" || j.PR != "" || j.Releasing || len(j.Tasks)+len(j.Reports)+len(panels(j)) != 0 {
+	if j.Phase != "done" || j.Base != "" || j.Candidate != "" || j.Saved != "" || j.PR != "" || j.Releasing || len(j.TaskCommits)+len(j.Reports)+len(openPanels(j)) != 0 {
 		t.Fatal(j)
 	}
 	if got := read(t, os.Getenv("TRACE")); got != "designer\n" {
@@ -68,7 +68,7 @@ func TestFigmaOnlySingleRepository(t *testing.T) {
 	if _, e := j.readDesign(); e != nil {
 		t.Fatal("lost handoff", e)
 	}
-	if read(t, "README") != "uncommitted" || refs != g(t, "show-ref") || strings.Count(g(t, "worktree", "list", "--porcelain"), "worktree ") != 1 {
+	if read(t, "README") != "uncommitted" || refs != gitOutput(t, "show-ref") || strings.Count(gitOutput(t, "worktree", "list", "--porcelain"), "worktree ") != 1 {
 		t.Fatal("checkout changed")
 	}
 }
@@ -76,8 +76,8 @@ func TestFigmaOnlySingleRepository(t *testing.T) {
 func TestFigmaOnlyDecision(t *testing.T) {
 	p := projectFixture(t, "askdesign", false)
 	t.Setenv("KITCHEN_WATCH_KEY", strings.Repeat("a", 32))
-	j := projectJob(t, p, figmaPlan(), "--jobs", "1")
-	ctx, done := asyncRun(t, j)
+	j := projectRun(t, p, figmaPlan(), "--jobs", "1")
+	ctx, done := runInBackground(t, j)
 	requireWake(t, ctx, "still active")
 	d := currentDecisions(t, j)[0]
 	if d.From != "designer" || reloaded(t, j).Phase != "designing" {
@@ -97,9 +97,9 @@ func TestFigmaOnlyDecision(t *testing.T) {
 
 func TestFigmaOnlyRecovery(t *testing.T) {
 	fixture(t, "blocked-design")
-	p, e := discover(t.Context(), ".")
+	p, e := discoverProject(t.Context(), ".")
 	must(t, e)
-	j := projectJob(t, p, figmaPlan(), "--local")
+	j := projectRun(t, p, figmaPlan(), "--local")
 	for _, mode := range []string{"blocked-design", "bad-design", "other-design"} {
 		t.Setenv("MODE", mode)
 		if e = runController(t.Context(), j); e == nil || reloaded(t, j).Phase != "blocked" {
@@ -116,10 +116,10 @@ func TestFigmaOnlyRecovery(t *testing.T) {
 		t.Fatal(j)
 	}
 	before := len(prompts(t, j, "designer"))
-	must(t, j.mark("interrupted"))
+	must(t, j.enterPhase("interrupted"))
 	must(t, runController(t.Context(), j))
 	must(t, os.WriteFile(j.path("figma.json"), []byte("invalid"), 0600))
-	must(t, j.mark("interrupted"))
+	must(t, j.enterPhase("interrupted"))
 	if e := runController(t.Context(), j); e == nil || len(prompts(t, j, "designer")) != before {
 		t.Fatal("replayed a completed edit", e)
 	}
@@ -127,14 +127,14 @@ func TestFigmaOnlyRecovery(t *testing.T) {
 
 func TestFigmaOnlyLateHandoff(t *testing.T) {
 	fixture(t, "hang")
-	p, e := discover(t.Context(), ".")
+	p, e := discoverProject(t.Context(), ".")
 	must(t, e)
-	j := projectJob(t, p, figmaPlan())
-	ctx, done := asyncRun(t, j)
-	var pending panel
+	j := projectRun(t, p, figmaPlan())
+	ctx, done := runInBackground(t, j)
+	var pending Panel
 	until(t, ctx, func() bool {
-		ps := panels(j)
-		if len(ps) != 1 || ps[0].State != "working" || ps[0].Pending == "" {
+		ps := openPanels(j)
+		if len(ps) != 1 || ps[0].State != "working" || ps[0].PendingResult == "" {
 			return false
 		}
 		pending = ps[0]
@@ -144,21 +144,21 @@ func TestFigmaOnlyLateHandoff(t *testing.T) {
 	if <-done == nil {
 		t.Fatal("expected interruption")
 	}
-	must(t, os.Remove(filepath.Join(os.Getenv("TRACE")+".panes", pending.Name+".busy")))
+	must(t, os.Remove(filepath.Join(os.Getenv("TRACE")+".panes", pending.AgentName+".busy")))
 	if runController(t.Context(), j) == nil {
 		t.Fatal("replaced a pending Designer")
 	}
-	must(t, os.WriteFile(pending.Pending, []byte("{"), 0600))
+	must(t, os.WriteFile(pending.PendingResult, []byte("{"), 0600))
 	if err := runController(t.Context(), j); err == nil || !strings.Contains(err.Error(), "invalid pending Figma handoff") {
 		t.Fatal("retried an incomplete handoff", err)
 	}
-	wrong := design{Status: "PASS", URL: "https://figma.com/file/other/UI", Detail: "different file", Frames: []string{"2:3"}}
-	must(t, save(pending.Pending, wrong))
+	wrong := Design{Status: "PASS", URL: "https://figma.com/file/other/UI", Detail: "different file", Frames: []string{"2:3"}}
+	must(t, saveJSON(pending.PendingResult, wrong))
 	if err := runController(t.Context(), j); err == nil || !strings.Contains(err.Error(), "different Figma file") {
 		t.Fatal("accepted a different file after restart", err)
 	}
-	d := design{Status: "PASS", URL: "https://figma.com/file/fixture/Updated", Detail: "verified both states", Frames: []string{"2:3"}}
-	must(t, save(pending.Pending, d))
+	d := Design{Status: "PASS", URL: "https://figma.com/file/fixture/Updated", Detail: "verified both states", Frames: []string{"2:3"}}
+	must(t, saveJSON(pending.PendingResult, d))
 	must(t, runController(t.Context(), j))
 	got, e := j.readDesign()
 	must(t, e)

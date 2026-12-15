@@ -7,10 +7,10 @@ import (
 	"time"
 )
 
-func (d decision) waiting() []string {
+func (d Decision) unacknowledged() []string {
 	var pending []string
 	if d.Answer != "" {
-		for _, role := range d.Shared {
+		for _, role := range d.Recipients {
 			if _, ok := d.Acknowledged[role]; !ok {
 				pending = append(pending, role)
 			}
@@ -19,11 +19,11 @@ func (d decision) waiting() []string {
 	return pending
 }
 
-func (j *Job) acknowledge(ctx context.Context, role string, ids []string) error {
+func (j *Run) acknowledge(ctx context.Context, role string, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	return j.editDecisions(ctx, func(ds *[]decision) error {
+	return j.editDecisions(ctx, func(ds *[]Decision) error {
 		now := time.Now()
 		for i := range *ds {
 			d := &(*ds)[i]
@@ -41,32 +41,32 @@ func (j *Job) acknowledge(ctx context.Context, role string, ids []string) error 
 	})
 }
 
-func (j *Job) syncDecisions(ctx context.Context) error {
+func (j *Run) confirmSharedDecisions(ctx context.Context) error {
 	for {
-		ds, e := j.decisions()
+		ds, e := j.readDecisions()
 		if e != nil {
 			return e
 		}
 		waiting := map[string]bool{}
 		for _, d := range ds {
-			for _, role := range d.waiting() {
+			for _, role := range d.unacknowledged() {
 				waiting[role] = true
 			}
 		}
 		if len(waiting) == 0 {
 			return nil
 		}
-		if e = j.mark("confirming decisions"); e != nil {
+		if e = j.enterPhase("confirming decisions"); e != nil {
 			return e
 		}
 		if waiting["designer"] && j.Plan.Design != "" {
-			if e = j.design(ctx, true); e != nil {
+			if e = j.requestDesign(ctx, true); e != nil {
 				return e
 			}
 			delete(waiting, "designer")
 		}
 		for i, t := range j.Plan.Tasks {
-			role := workerName(i)
+			role := workerRole(i)
 			if !waiting[role] {
 				continue
 			}
@@ -82,8 +82,8 @@ func (j *Job) syncDecisions(ctx context.Context) error {
 	}
 }
 
-func (j target) recheckWorker(ctx context.Context, role string, t Task) error {
-	dir, e := j.taskTree(ctx, role, j.Candidate)
+func (j Target) recheckWorker(ctx context.Context, role string, t Task) error {
+	dir, e := j.workerTree(ctx, role, j.Candidate)
 	if e != nil {
 		return e
 	}
@@ -92,17 +92,17 @@ func (j target) recheckWorker(ctx context.Context, role string, t Task) error {
 		return e
 	}
 	if status != "" {
-		dir, e = j.tree(ctx, role, j.Candidate)
+		dir, e = j.newTree(ctx, role, j.Candidate)
 		if e != nil {
 			return e
 		}
 	}
 	assignment := "Recheck completed work on this integrated revision against the shared Chef decisions. Original scope: " + t.Task + ". Change only what those decisions require. A no-change PASS is valid with specific evidence of compliance."
-	ids, e := j.work(ctx, dir, role, t.Agent, assignment, j.revisions())
+	ids, e := j.implementBesideSiblings(ctx, dir, role, t.Agent, assignment, j.candidateHeads())
 	if e != nil {
 		return e
 	}
-	next, e := recordRecheck(ctx, dir, j.Candidate)
+	next, e := commitRecheck(ctx, dir, j.Candidate)
 	if e != nil {
 		return e
 	}
@@ -115,13 +115,13 @@ func (j target) recheckWorker(ctx context.Context, role string, t Task) error {
 	return j.acknowledge(ctx, role, ids)
 }
 
-func recordRecheck(ctx context.Context, dir, base string) (string, error) {
+func commitRecheck(ctx context.Context, dir, base string) (string, error) {
 	status, e := git(ctx, dir, "status", "--porcelain")
 	if e != nil {
 		return "", e
 	}
 	if status == "" {
-		return base, pristine(ctx, dir, base)
+		return base, requirePristine(ctx, dir, base)
 	}
-	return record(ctx, dir, base, "Apply shared Chef decisions")
+	return commitWork(ctx, dir, base, "Apply shared Chef decisions")
 }

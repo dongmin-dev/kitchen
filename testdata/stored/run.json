@@ -1,0 +1,94 @@
+{
+  "Repo": "",
+  "Base": "",
+  "BaseRef": "",
+  "Origin": "",
+  "Candidate": "",
+  "Saved": "",
+  "PR": "",
+  "Repositories": [
+    {
+      "Name": "Name",
+      "Identity": "Identity",
+      "ReadOnly": true,
+      "Repo": "Repo",
+      "Base": "Base",
+      "BaseRef": "BaseRef",
+      "Origin": "Origin",
+      "Candidate": "Candidate",
+      "Saved": "Saved",
+      "PR": "PR",
+      "Published": true
+    }
+  ],
+  "Releasing": true,
+  "ID": "ID",
+  "Goal": "Goal",
+  "Config": {
+    "Local": true,
+    "Figma": true,
+    "BuildHost": "BuildHost",
+    "Jobs": 7,
+    "Fixes": 7,
+    "Minutes": 7,
+    "Chef": "Chef",
+    "Claude": "Claude",
+    "Codex": "Codex",
+    "Policy": "Policy",
+    "Test": "Test",
+    "UI": "UI"
+  },
+  "Plan": {
+    "journeys": [
+      {
+        "repo": "Repo",
+        "web": "Web",
+        "ios": "IOS",
+        "macos": "Mac"
+      }
+    ],
+    "read_only": [
+      "ReadOnly"
+    ],
+    "title": "Title",
+    "design": "Design",
+    "tasks": [
+      {
+        "repo": "Repo",
+        "paths": [
+          "Paths"
+        ],
+        "agent": "Agent",
+        "task": "Task",
+        "after": [
+          7
+        ],
+        "needs_design": true
+      }
+    ],
+    "acceptance": "Acceptance",
+    "web": "Web",
+    "ios": "IOS",
+    "macos": "Mac"
+  },
+  "Notes": [
+    "Notes"
+  ],
+  "Tasks": [
+    "Tasks"
+  ],
+  "Round": 7,
+  "Refreshes": 7,
+  "Reports": [
+    {
+      "repo": "Repo",
+      "name": "Name",
+      "evidence": "Evidence",
+      "status": "Status",
+      "detail": "Detail"
+    }
+  ],
+  "Phase": "Phase",
+  "Problem": "Problem",
+  "Updated": "2026-01-02T03:04:05Z"
+}

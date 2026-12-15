@@ -1,0 +1,36 @@
+{
+  "goal": "Goal",
+  "plan": {
+    "journeys": [
+      {
+        "repo": "Repo",
+        "web": "Web",
+        "ios": "IOS",
+        "macos": "Mac"
+      }
+    ],
+    "read_only": [
+      "ReadOnly"
+    ],
+    "title": "Title",
+    "design": "Design",
+    "tasks": [
+      {
+        "repo": "Repo",
+        "paths": [
+          "Paths"
+        ],
+        "agent": "Agent",
+        "task": "Task",
+        "after": [
+          7
+        ],
+        "needs_design": true
+      }
+    ],
+    "acceptance": "Acceptance",
+    "web": "Web",
+    "ios": "IOS",
+    "macos": "Mac"
+  }
+}

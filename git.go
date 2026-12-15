@@ -11,10 +11,10 @@ import (
 	"time"
 )
 
-func command(ctx context.Context, dir string, args ...string) (string, error) {
+func runCommand(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	cmd := process(ctx, dir, args...)
+	cmd := newProcess(ctx, dir, args...)
 	var out, stderr strings.Builder
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
@@ -27,7 +27,7 @@ func command(ctx context.Context, dir string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 func git(ctx context.Context, dir string, a ...string) (string, error) {
-	return command(ctx, dir, append([]string{"git"}, a...)...)
+	return runCommand(ctx, dir, append([]string{"git"}, a...)...)
 }
 func originID(ctx context.Context, repo string) (string, error) {
 	url, e := git(ctx, repo, "remote", "get-url", "--push", "--all", "origin")
@@ -40,12 +40,12 @@ func originID(ctx context.Context, repo string) (string, error) {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(url))), nil
 }
 
-type remoteRefs struct {
+type RemoteRefs struct {
 	branch, base, result string
 }
 
-func remoteHeads(ctx context.Context, repo, result string) (remoteRefs, error) {
-	var refs remoteRefs
+func remoteHeads(ctx context.Context, repo, result string) (RemoteRefs, error) {
+	var refs RemoteRefs
 	args := []string{"ls-remote", "--symref", "origin", "HEAD"}
 	if result != "" {
 		args = append(args, result)
@@ -94,8 +94,8 @@ func remoteBase(ctx context.Context, repo string) (string, string, error) {
 
 // Git can enumerate a sibling while its commondir is only partially
 // initialized.
-func (j target) worktree(ctx context.Context, args ...string) error {
-	common, err := git(ctx, j.Repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+func (j Target) gitWorktree(ctx context.Context, args ...string) error {
+	common, err := git(ctx, j.Dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return err
 	}
@@ -103,16 +103,16 @@ func (j target) worktree(ctx context.Context, args ...string) error {
 	if err != nil {
 		return err
 	}
-	lock, err := takeLock(ctx, f, 25*time.Millisecond)
+	lock, err := waitForFlock(ctx, f, 25*time.Millisecond)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	_, err = git(ctx, j.Repo, append([]string{"worktree"}, args...)...)
+	_, err = git(ctx, j.Dir, append([]string{"worktree"}, args...)...)
 	return err
 }
 
-func (j target) tree(ctx context.Context, label, sha string) (string, error) {
+func (j Target) newTree(ctx context.Context, label, sha string) (string, error) {
 	parent := j.path("trees")
 	if e := os.MkdirAll(parent, 0700); e != nil {
 		return "", e
@@ -125,7 +125,7 @@ func (j target) tree(ctx context.Context, label, sha string) (string, error) {
 	if j.Name != "" {
 		dir = filepath.Join(group, j.Name)
 	}
-	if e = j.worktree(ctx, "add", "--detach", dir, sha); e != nil {
+	if e = j.gitWorktree(ctx, "add", "--detach", dir, sha); e != nil {
 		if group != dir {
 			defer os.Remove(group)
 		}
@@ -134,7 +134,7 @@ func (j target) tree(ctx context.Context, label, sha string) (string, error) {
 	}
 	return dir, nil
 }
-func pristine(ctx context.Context, dir, sha string) error {
+func requirePristine(ctx context.Context, dir, sha string) error {
 	current, e := git(ctx, dir, "rev-parse", "HEAD")
 	if e != nil {
 		return e
@@ -148,7 +148,7 @@ func pristine(ctx context.Context, dir, sha string) error {
 	}
 	return nil
 }
-func record(ctx context.Context, dir, base, msg string) (string, error) {
+func commitWork(ctx context.Context, dir, base, msg string) (string, error) {
 	head, e := git(ctx, dir, "rev-parse", "HEAD")
 	if e != nil {
 		return "", e
@@ -173,39 +173,39 @@ func record(ctx context.Context, dir, base, msg string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	return head, pristine(ctx, dir, head)
+	return head, requirePristine(ctx, dir, head)
 }
-func (j target) combine(ctx context.Context, commits []string) (string, error) {
+func (j Target) mergeCommits(ctx context.Context, commits []string) (string, error) {
 	if len(commits) == 0 {
 		return j.Base, nil
 	}
 	if len(commits) == 1 {
 		return commits[0], nil
 	}
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte(stringify([]any{j.Name, j.Base, commits}))))
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(toJSON([]any{j.Name, j.Base, commits}))))
 	ref := "refs/kitchen/" + j.ID + "/integrations/" + key
 	file, e := os.OpenFile(j.path("integration-"+key+".lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if e != nil {
 		return "", e
 	}
-	lock, e := takeLock(ctx, file, 50*time.Millisecond)
+	lock, e := waitForFlock(ctx, file, 50*time.Millisecond)
 	if e != nil {
 		return "", e
 	}
 	defer lock.Close()
-	existing, e := git(ctx, j.Repo, "for-each-ref", "--format=%(objectname)", ref)
+	existing, e := git(ctx, j.Dir, "for-each-ref", "--format=%(objectname)", ref)
 	if e != nil {
 		return "", e
 	}
 	if existing != "" {
 		for _, sha := range commits {
-			if _, e := git(ctx, j.Repo, "merge-base", "--is-ancestor", sha, existing); e != nil {
+			if _, e := git(ctx, j.Dir, "merge-base", "--is-ancestor", sha, existing); e != nil {
 				return "", errors.New("saved integration changed")
 			}
 		}
 		return existing, nil
 	}
-	dir, e := j.tree(ctx, "integrate", j.Base)
+	dir, e := j.newTree(ctx, "integrate", j.Base)
 	if e != nil {
 		return "", e
 	}
@@ -247,28 +247,28 @@ func (j target) combine(ctx context.Context, commits []string) (string, error) {
 			return "", e
 		}
 	}
-	if err := pristine(ctx, dir, head); err != nil {
+	if err := requirePristine(ctx, dir, head); err != nil {
 		return "", err
 	}
-	if _, err := git(ctx, j.Repo, "update-ref", ref, head, ""); err != nil {
+	if _, err := git(ctx, j.Dir, "update-ref", ref, head, ""); err != nil {
 		return "", err
 	}
-	j.releaseTree(ctx, dir)
+	j.removeUnusedTree(ctx, dir)
 	return head, nil
 }
 
-func (j target) refresh(ctx context.Context) (bool, error) {
+func (j Target) updateBase(ctx context.Context) (bool, error) {
 	if j.Config.Local {
 		return false, nil
 	}
-	id, e := originID(ctx, j.Repo)
+	id, e := originID(ctx, j.Dir)
 	if e != nil {
 		return false, e
 	}
 	if id != j.Origin {
 		return false, errors.New("origin changed, publication stopped")
 	}
-	base, sha, e := remoteBase(ctx, j.Repo)
+	base, sha, e := remoteBase(ctx, j.Dir)
 	if e != nil {
 		return false, e
 	}
@@ -278,10 +278,10 @@ func (j target) refresh(ctx context.Context) (bool, error) {
 	if sha == j.Base {
 		return false, nil
 	}
-	if j.Refreshes >= 2 {
+	if j.BaseUpdates >= 2 {
 		return false, errors.New("default branch keeps changing, start a fresh run")
 	}
-	if _, e = git(ctx, j.Repo, "merge-base", "--is-ancestor", j.Base, sha); e != nil {
+	if _, e = git(ctx, j.Dir, "merge-base", "--is-ancestor", j.Base, sha); e != nil {
 		return false, errors.New("default branch history changed, start a fresh run")
 	}
 	if j.ReadOnly {
@@ -289,10 +289,10 @@ func (j target) refresh(ctx context.Context) (bool, error) {
 		j.Candidate = sha
 		return true, nil
 	}
-	if e = j.mark("updating base"); e != nil {
+	if e = j.enterPhase("updating base"); e != nil {
 		return false, e
 	}
-	dir, e := j.tree(ctx, "refresh", j.Candidate)
+	dir, e := j.newTree(ctx, "refresh", j.Candidate)
 	if e != nil {
 		return false, e
 	}
@@ -303,7 +303,7 @@ func (j target) refresh(ctx context.Context) (bool, error) {
 	if e != nil {
 		return false, e
 	}
-	if e = pristine(ctx, dir, head); e != nil {
+	if e = requirePristine(ctx, dir, head); e != nil {
 		return false, e
 	}
 	changes, e := git(ctx, dir, "diff", "--name-only", sha, head)
@@ -318,10 +318,10 @@ func (j target) refresh(ctx context.Context) (bool, error) {
 	if e = j.checkpoint(ctx); e != nil {
 		return false, e
 	}
-	j.releaseTree(ctx, dir)
+	j.removeUnusedTree(ctx, dir)
 	return true, nil
 }
-func (j target) publish(ctx context.Context, destination string) error {
+func (j Target) publish(ctx context.Context, destination string) error {
 	pending := false
 	if !j.Config.Local {
 		var e error
@@ -329,13 +329,13 @@ func (j target) publish(ctx context.Context, destination string) error {
 			return e
 		}
 	}
-	ref := "refs/heads/" + j.branch()
-	current, e := git(ctx, j.Repo, "for-each-ref", "--format=%(objectname)", ref)
+	ref := "refs/heads/" + j.resultBranch()
+	current, e := git(ctx, j.Dir, "for-each-ref", "--format=%(objectname)", ref)
 	if e != nil {
 		return e
 	}
 	if current == "" {
-		if _, e = git(ctx, j.Repo, "branch", j.branch(), j.Candidate); e != nil {
+		if _, e = git(ctx, j.Dir, "branch", j.resultBranch(), j.Candidate); e != nil {
 			return e
 		}
 	} else if current != j.Candidate {
@@ -345,11 +345,11 @@ func (j target) publish(ctx context.Context, destination string) error {
 		return nil
 	}
 	if pending {
-		if _, e = git(ctx, j.Repo, "push", "origin", j.Candidate+":"+ref); e != nil {
+		if _, e = git(ctx, j.Dir, "push", "origin", j.Candidate+":"+ref); e != nil {
 			return e
 		}
 	}
-	remote, e := git(ctx, j.Repo, "ls-remote", "origin", ref)
+	remote, e := git(ctx, j.Dir, "ls-remote", "origin", ref)
 	if e != nil {
 		return e
 	}
@@ -357,7 +357,7 @@ func (j target) publish(ctx context.Context, destination string) error {
 		return errors.New("pushed revision differs from verified revision")
 	}
 	query := fmt.Sprintf(`map(select(.headRefOid == "%s" and (.isCrossRepository | not))) | .[0].url // empty`, j.Candidate)
-	url, e := command(ctx, j.Repo, "gh", "pr", "list", "--repo", destination, "--base", j.BaseRef, "--head", j.branch(), "--state", "open", "--json", "url,headRefOid,isCrossRepository", "--jq", query)
+	url, e := runCommand(ctx, j.Dir, "gh", "pr", "list", "--repo", destination, "--base", j.BaseRef, "--head", j.resultBranch(), "--state", "open", "--json", "url,headRefOid,isCrossRepository", "--jq", query)
 	if e != nil {
 		return e
 	}
@@ -372,12 +372,12 @@ func (j target) publish(ctx context.Context, destination string) error {
 		}
 		path := j.path("pr.md")
 		if j.Name != "" {
-			path = j.path(j.checkName("pr") + ".md")
+			path = j.path(j.checkRole("pr") + ".md")
 		}
 		if e = os.WriteFile(path, []byte(body.String()), 0600); e != nil {
 			return e
 		}
-		url, e = command(ctx, j.Repo, "gh", "pr", "create", "--repo", destination, "--head", j.branch(), "--base", j.BaseRef, "--title", j.Plan.Title, "--body-file", path)
+		url, e = runCommand(ctx, j.Dir, "gh", "pr", "create", "--repo", destination, "--head", j.resultBranch(), "--base", j.BaseRef, "--title", j.Plan.Title, "--body-file", path)
 		if e != nil {
 			return e
 		}
@@ -388,26 +388,26 @@ func (j target) publish(ctx context.Context, destination string) error {
 	j.PR = url
 	return nil
 }
-func (j target) destination(ctx context.Context) (string, error) {
-	repo, e := git(ctx, j.Repo, "remote", "get-url", "--push", "origin")
+func (j Target) pushRepository(ctx context.Context) (string, error) {
+	repo, e := git(ctx, j.Dir, "remote", "get-url", "--push", "origin")
 	if e != nil {
 		return "", e
 	}
 	// Resolve the push target explicitly even when gh has a different default repo.
-	name, e := command(ctx, j.Repo, "gh", "repo", "view", repo, "--json", "nameWithOwner", "--jq", ".nameWithOwner")
+	name, e := runCommand(ctx, j.Dir, "gh", "repo", "view", repo, "--json", "nameWithOwner", "--jq", ".nameWithOwner")
 	if e == nil && !strings.Contains(name, "/") {
 		return "", errors.New("unknown GitHub repository")
 	}
 	return name, e
 }
 
-func (j *Job) cleanup(ctx context.Context, discard, purge bool) error {
+func (j *Run) cleanup(ctx context.Context, discard, purge bool) error {
 	f, e := j.lock()
 	if e != nil {
 		return e
 	}
 	defer f.Close()
-	j, e = load(j.ID)
+	j, e = loadRun(j.ID)
 	if e != nil {
 		return e
 	}
@@ -432,7 +432,7 @@ func (j *Job) cleanup(ctx context.Context, discard, purge bool) error {
 				continue
 			}
 			dir := filepath.Join(j.path("trees"), d.Name())
-			if e = j.removeGroup(ctx, dir, discard); e != nil {
+			if e = j.removeTreeGroup(ctx, dir, discard); e != nil {
 				errs = append(errs, e)
 			}
 		}
@@ -444,7 +444,7 @@ func (j *Job) cleanup(ctx context.Context, discard, purge bool) error {
 				r.dropPins(ctx)
 			}
 		}
-		if e = j.mark("cleaned"); e != nil {
+		if e = j.enterPhase("cleaned"); e != nil {
 			return e
 		}
 	}

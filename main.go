@@ -45,43 +45,53 @@ Run inside Herdr. Agents run in interactive panes with full CLI permissions. Onl
 `
 
 type Config struct {
-	Local, Figma                          bool
-	BuildHost                             string
-	Jobs, Fixes, Minutes                  int
-	Chef, Claude, Codex, Policy, Test, UI string
+	Local          bool
+	RequireFigma   bool `json:"Figma"`
+	BuildHost      string
+	MaxParallel    int    `json:"Jobs"`
+	MaxFixes       int    `json:"Fixes"`
+	TimeoutMinutes int    `json:"Minutes"`
+	ChefModel      string `json:"Chef"`
+	ClaudeModel    string `json:"Claude"`
+	CodexModel     string `json:"Codex"`
+	Workers        string `json:"Policy"`
+	TestCommand    string `json:"Test"`
+	RequiredUI     string `json:"UI"`
 }
-type Job struct {
-	repository
-	Repositories     []repository `json:",omitempty"`
-	Releasing        bool         `json:",omitempty"`
-	RetryMissing     bool         `json:"-"`
-	ID, Goal         string
-	Config           Config
-	Plan             *Plan
-	Notes            []string
-	Tasks            []string
-	Round, Refreshes int
-	Reports          []Report
-	Phase, Problem   string
-	Updated          time.Time
-	dir              string
-	panes            layout
-	slots            chan struct{}
+type Run struct {
+	Repository
+	Repositories   []Repository `json:",omitempty"`
+	Releasing      bool         `json:",omitempty"`
+	RetryMissing   bool         `json:"-"`
+	ID, Goal       string
+	Config         Config
+	Plan           *Plan
+	Clarifications []string `json:"Notes"`
+	TaskCommits    []string `json:"Tasks"`
+	Round          int
+	BaseUpdates    int `json:"Refreshes"`
+	Reports        []Report
+	Phase          string
+	Problem        string
+	Updated        time.Time
+	dir            string
+	layout         Layout
+	workerSlots    chan struct{}
 }
 
-func (j *Job) branch() string       { return "kitchen/" + j.ID }
-func (j *Job) path(s string) string { return filepath.Join(j.dir, s) }
-func env(k, d string) string {
+func (j *Run) resultBranch() string { return "kitchen/" + j.ID }
+func (j *Run) path(s string) string { return filepath.Join(j.dir, s) }
+func envOr(k, d string) string {
 	if s := os.Getenv(k); s != "" {
 		return s
 	}
 	return d
 }
-func root() string {
+func stateDir() string {
 	h, _ := os.UserHomeDir()
-	return env("KITCHEN_STATE_DIR", filepath.Join(h, ".kitchen"))
+	return envOr("KITCHEN_STATE_DIR", filepath.Join(h, ".kitchen"))
 }
-func save(path string, v any) error {
+func saveJSON(path string, v any) error {
 	data, e := json.MarshalIndent(v, "", "  ")
 	if e != nil {
 		return e
@@ -103,28 +113,28 @@ func save(path string, v any) error {
 	}
 	return os.Rename(f.Name(), path)
 }
-func (j *Job) mark(phase string) error {
+func (j *Run) enterPhase(phase string) error {
 	j.Phase = phase
 	j.Updated = time.Now()
-	if e := save(j.path("run.json"), j); e != nil {
+	if e := saveJSON(j.path("run.json"), j); e != nil {
 		return e
 	}
 	fmt.Printf("%s  %s  %s\n", j.Updated.Format("15:04:05"), j.ID, phase)
 	return nil
 }
 
-var validID = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[a-f0-9]{8}$`)
+var runIDPattern = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[a-f0-9]{8}$`)
 
-func load(id string) (*Job, error) {
-	if !validID.MatchString(id) {
+func loadRun(id string) (*Run, error) {
+	if !runIDPattern.MatchString(id) {
 		return nil, errors.New("invalid run ID")
 	}
-	dir := filepath.Join(root(), id)
+	dir := filepath.Join(stateDir(), id)
 	data, e := os.ReadFile(filepath.Join(dir, "run.json"))
 	if e != nil {
 		return nil, e
 	}
-	var j Job
+	var j Run
 	if e = json.Unmarshal(data, &j); e != nil {
 		return nil, e
 	}
@@ -137,7 +147,7 @@ func load(id string) (*Job, error) {
 	}
 	return &j, nil
 }
-func (j *Job) lock() (*os.File, error) {
+func (j *Run) lock() (*os.File, error) {
 	f, e := os.OpenFile(j.path("lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if e != nil {
 		return nil, e
@@ -148,26 +158,26 @@ func (j *Job) lock() (*os.File, error) {
 	}
 	return f, nil
 }
-func status(id string) error {
+func printStatus(id string) error {
 	if id == "" {
 		return listRuns()
 	}
-	j, e := load(id)
+	j, e := loadRun(id)
 	if e != nil {
 		return e
 	}
-	fmt.Printf("%s  %s\n%s\n%s\n", j.ID, j.Phase, j.Repo, j.Goal)
+	fmt.Printf("%s  %s\n%s\n%s\n", j.ID, j.Phase, j.Dir, j.Goal)
 	if j.Plan.designOnly() {
 		fmt.Println("Figma only")
 	} else {
-		fmt.Printf("branch: %s   fixes: %d/%d\n", j.branch(), j.Round, j.Config.Fixes)
+		fmt.Printf("branch: %s   fixes: %d/%d\n", j.resultBranch(), j.Round, j.Config.MaxFixes)
 	}
 	fmt.Println("logs:", j.dir)
 	j.printRepositories()
 	printPanels(j)
 	for _, p := range panelRecords(j, true) {
 		if p.DeletePending {
-			fmt.Printf("  Codex cleanup pending for %s (retry with kitchen clean %s after the run)\n", p.Name, j.ID)
+			fmt.Printf("  Codex cleanup pending for %s (retry with kitchen clean %s after the run)\n", p.AgentName, j.ID)
 		}
 	}
 	if e := j.printDecisions(false); e != nil {
@@ -177,12 +187,12 @@ func status(id string) error {
 		fmt.Println("Figma:", d.URL)
 		if j.Plan.designOnly() {
 			fmt.Println("Frames:", strings.Join(d.Frames, ", "))
-			fmt.Println("Designer:", stringify(d.Detail))
+			fmt.Println("Designer:", toJSON(d.Detail))
 		}
 	}
 	j.printTasks()
 	for _, r := range j.Reports {
-		fmt.Printf("  %s  %s  %s\n", r.display(), r.Status, r.Detail)
+		fmt.Printf("  %s  %s  %s\n", r.label(), r.Status, r.Detail)
 	}
 	if j.Problem != "" {
 		fmt.Println(j.Problem)
@@ -190,7 +200,7 @@ func status(id string) error {
 	return nil
 }
 
-func (j *Job) printRepositories() {
+func (j *Run) printRepositories() {
 	for _, r := range j.targets() {
 		if r.Name != "" {
 			state := "pending"
@@ -205,7 +215,7 @@ func (j *Job) printRepositories() {
 			fmt.Println(r.label() + state)
 		}
 		if r.Saved != "" && j.Phase != "done" && j.Phase != "cleaned" {
-			fmt.Println(r.label()+"recovery:", j.recovery(), r.Saved)
+			fmt.Println(r.label()+"recovery:", j.recoveryBranch(), r.Saved)
 		}
 		if r.PR != "" {
 			fmt.Println(r.label() + r.PR)
@@ -213,14 +223,14 @@ func (j *Job) printRepositories() {
 	}
 }
 
-func (j *Job) printTasks() {
+func (j *Run) printTasks() {
 	if j.Plan == nil {
 		return
 	}
 	for i, t := range j.Plan.Tasks {
 		sha := "pending"
-		if i < len(j.Tasks) && len(j.Tasks[i]) >= 8 {
-			sha = j.Tasks[i][:8]
+		if i < len(j.TaskCommits) && len(j.TaskCommits[i]) >= 8 {
+			sha = j.TaskCommits[i][:8]
 		}
 		deps := ""
 		if len(t.After) > 0 {
@@ -234,16 +244,16 @@ func (j *Job) printTasks() {
 }
 
 func listRuns() error {
-	entries, e := os.ReadDir(root())
+	entries, e := os.ReadDir(stateDir())
 	if e != nil && !os.IsNotExist(e) {
 		return e
 	}
 	fmt.Printf("%-25s %-18s %-21s %s\n", "RUN", "REPOSITORY", "PHASE", "GOAL")
 	for i := len(entries) - 1; i >= 0; i-- {
-		if !validID.MatchString(entries[i].Name()) {
+		if !runIDPattern.MatchString(entries[i].Name()) {
 			continue
 		}
-		j, e := load(entries[i].Name())
+		j, e := loadRun(entries[i].Name())
 		if e != nil {
 			fmt.Fprintln(os.Stderr, e)
 			continue
@@ -251,11 +261,11 @@ func listRuns() error {
 		if j.Phase == "cleaned" {
 			continue
 		}
-		fmt.Printf("%-25s %-18.18s %-21.21s %.60s\n", j.ID, filepath.Base(j.Repo), j.Phase, strings.Join(strings.Fields(j.Goal), " "))
+		fmt.Printf("%-25s %-18.18s %-21.21s %.60s\n", j.ID, filepath.Base(j.Dir), j.Phase, strings.Join(strings.Fields(j.Goal), " "))
 	}
 	return nil
 }
-func doctor(ctx context.Context, args ...string) error {
+func doctorCLI(ctx context.Context, args ...string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	initial, err := defaultBuildHost()
 	if err != nil {
@@ -290,7 +300,7 @@ func doctor(ctx context.Context, args ...string) error {
 	}
 	if *host != "" {
 		c, cancel := context.WithTimeout(ctx, 30*time.Second)
-		info, e := command(c, ".", remoteShell(*host, "doctor", toolchainProbe)...)
+		info, e := runCommand(c, ".", remoteShell(*host, "doctor", toolchainProbe)...)
 		cancel()
 		if e != nil {
 			bad = true
@@ -299,42 +309,42 @@ func doctor(ctx context.Context, args ...string) error {
 			fmt.Println("SSH builder", *host, strings.Join(strings.Split(info, "\n"), " · "))
 		}
 	}
-	fmt.Println("State:", root())
+	fmt.Println("State:", stateDir())
 	if bad {
 		return errors.New("some checks failed (gh is optional for --local)")
 	}
 	return nil
 }
-func options(ctx context.Context, args []string) (Config, string, error) {
+func chefOptions(ctx context.Context, args []string) (Config, string, error) {
 	var c Config
 	fs := flag.NewFlagSet("chef", flag.ContinueOnError)
-	fs.BoolVar(&c.Figma, "figma", false, "require a Figma design and compare any implemented UI")
+	fs.BoolVar(&c.RequireFigma, "figma", false, "require a Figma design and compare any implemented UI")
 	initial, err := defaultBuildHost()
 	if err != nil {
 		return c, "", err
 	}
 	fs.StringVar(&c.BuildHost, "build-host", initial, "SSH builder for Expo iOS (empty for this machine)")
 	fs.BoolVar(&c.Local, "local", false, "start from current HEAD, never publish")
-	fs.IntVar(&c.Jobs, "jobs", 4, "max simultaneous workers or checks (1–8)")
-	fs.IntVar(&c.Fixes, "fixes", 3, "max automatic correction rounds (0–10)")
-	fs.IntVar(&c.Minutes, "minutes", 45, "timeout per agent or test in minutes (1–1440)")
-	fs.StringVar(&c.Policy, "workers", "mixed", "mixed, claude or codex")
-	fs.StringVar(&c.UI, "ui", "", "additional required UI checks, comma-separated: web,ios,macos")
-	fs.StringVar(&c.Test, "test", "", "exact command in each changed repository (sh -c)")
-	fs.StringVar(&c.Chef, "chef-model", env("KITCHEN_CHEF", "claude-mythos-5-2"), "Claude planner model")
-	fs.StringVar(&c.Claude, "claude-model", env("KITCHEN_CLAUDE", "claude-opus-5-5"), "Claude worker and reviewer model")
-	fs.StringVar(&c.Codex, "codex-model", env("KITCHEN_CODEX", "gpt-6.3-astra"), "Codex worker, reviewer and tester model")
+	fs.IntVar(&c.MaxParallel, "jobs", 4, "max simultaneous workers or checks (1–8)")
+	fs.IntVar(&c.MaxFixes, "fixes", 3, "max automatic correction rounds (0–10)")
+	fs.IntVar(&c.TimeoutMinutes, "minutes", 45, "timeout per agent or test in minutes (1–1440)")
+	fs.StringVar(&c.Workers, "workers", "mixed", "mixed, claude or codex")
+	fs.StringVar(&c.RequiredUI, "ui", "", "additional required UI checks, comma-separated: web,ios,macos")
+	fs.StringVar(&c.TestCommand, "test", "", "exact command in each changed repository (sh -c)")
+	fs.StringVar(&c.ChefModel, "chef-model", envOr("KITCHEN_CHEF", "claude-mythos-5-2"), "Claude planner model")
+	fs.StringVar(&c.ClaudeModel, "claude-model", envOr("KITCHEN_CLAUDE", "claude-opus-5-5"), "Claude worker and reviewer model")
+	fs.StringVar(&c.CodexModel, "codex-model", envOr("KITCHEN_CODEX", "gpt-6.3-astra"), "Codex worker, reviewer and tester model")
 	if e := fs.Parse(args); e != nil {
 		return c, "", e
 	}
 	if !validHost(c.BuildHost) {
 		return c, "", errors.New("invalid build host")
 	}
-	if c.Jobs < 1 || c.Jobs > 8 || c.Fixes < 0 || c.Fixes > 10 || c.Minutes < 1 || c.Minutes > 1440 || !(c.Policy == "mixed" || c.Policy == "codex" || c.Policy == "claude") {
+	if c.MaxParallel < 1 || c.MaxParallel > 8 || c.MaxFixes < 0 || c.MaxFixes > 10 || c.TimeoutMinutes < 1 || c.TimeoutMinutes > 1440 || !(c.Workers == "mixed" || c.Workers == "codex" || c.Workers == "claude") {
 		return c, "", errors.New("invalid options, see chef -h")
 	}
-	if c.UI != "" {
-		for _, platform := range strings.Split(c.UI, ",") {
+	if c.RequiredUI != "" {
+		for _, platform := range strings.Split(c.RequiredUI, ",") {
 			if platform != "web" && platform != "ios" && platform != "macos" {
 				return c, "", errors.New("use --ui web,ios,macos or a subset")
 			}
@@ -345,57 +355,57 @@ func options(ctx context.Context, args []string) (Config, string, error) {
 	}
 	return c, strings.TrimSpace(strings.Join(fs.Args(), " ")), nil
 }
-func (p project) createJob(ctx context.Context, c Config, req request) (*Job, error) {
+func (p Project) createRun(ctx context.Context, c Config, req Request) (*Run, error) {
 	goal := strings.TrimSpace(req.Goal)
 	if goal == "" || len(goal) > 65536 {
 		return nil, errors.New("provide a goal of 1 to 65536 bytes")
 	}
-	if !filepath.IsAbs(root()) || within(p.Root, root()) {
+	if !filepath.IsAbs(stateDir()) || within(p.Root, stateDir()) {
 		return nil, errors.New("KITCHEN_STATE_DIR must be absolute and outside the project")
 	}
 	var b [4]byte
 	if _, e := rand.Read(b[:]); e != nil {
 		return nil, e
 	}
-	j := &Job{ID: time.Now().Format("20060102-150405-") + hex.EncodeToString(b[:]), Goal: goal, Config: c}
-	if e := p.bind(j, req.Plan); e != nil {
+	j := &Run{ID: time.Now().Format("20060102-150405-") + hex.EncodeToString(b[:]), Goal: goal, Config: c}
+	if e := p.selectRepositories(j, req.Plan); e != nil {
 		return nil, e
 	}
 	if e := j.setPlan(req.Plan); e != nil {
 		return nil, e
 	}
-	j.dir = filepath.Join(root(), j.ID)
-	e := j.initialize(ctx)
+	j.dir = filepath.Join(stateDir(), j.ID)
+	e := j.resolveBases(ctx)
 	if e != nil {
 		return nil, e
 	}
-	if e = os.MkdirAll(root(), 0700); e != nil {
+	if e = os.MkdirAll(stateDir(), 0700); e != nil {
 		return nil, e
 	}
 	if e = os.Mkdir(j.dir, 0700); e != nil {
 		return nil, e
 	}
-	return j, j.mark("queued")
+	return j, j.enterPhase("queued")
 }
 func within(dir, p string) bool {
 	r, e := filepath.Rel(dir, p)
 	return e == nil && r != ".." && !strings.HasPrefix(r, ".."+string(os.PathSeparator))
 }
-func launchController(j *Job) error {
+func launchController(j *Run) error {
 	lock, e := j.lock()
 	if e != nil {
 		return e
 	}
-	fresh, e := load(j.ID)
+	fresh, e := loadRun(j.ID)
 	if e == nil && fresh.Phase != "done" && fresh.Phase != "cleaned" && fresh.Phase != "queued" {
-		e = fresh.mark("queued")
+		e = fresh.enterPhase("queued")
 	}
 	lock.Close()
 	if e != nil {
 		return e
 	}
 	if fresh.Phase == "done" || fresh.Phase == "cleaned" {
-		return status(j.ID)
+		return printStatus(j.ID)
 	}
 	exe, e := os.Executable()
 	if e != nil {
@@ -427,7 +437,7 @@ func launchController(j *Job) error {
 	return nil
 }
 
-func cancelOnStopFile(ctx context.Context, j *Job, cancel context.CancelFunc) {
+func cancelOnStopFile(ctx context.Context, j *Run, cancel context.CancelFunc) {
 	timer := time.NewTicker(400 * time.Millisecond)
 	defer timer.Stop()
 	for {
@@ -443,52 +453,52 @@ func cancelOnStopFile(ctx context.Context, j *Job, cancel context.CancelFunc) {
 	}
 }
 
-func runController(ctx context.Context, j *Job) error {
+func runController(ctx context.Context, j *Run) error {
 	f, e := j.lock()
 	if e != nil {
 		return e
 	}
 	defer f.Close()
 	retry := j.RetryMissing
-	j, e = load(j.ID)
+	j, e = loadRun(j.ID)
 	if e != nil {
 		return e
 	}
 	j.RetryMissing = retry
 	if j.Phase == "done" || j.Phase == "cleaned" {
-		return status(j.ID)
+		return printStatus(j.ID)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go cancelOnStopFile(ctx, j, cancel)
 	j.Problem = ""
-	if e = j.run(ctx); e != nil {
+	if e = j.execute(ctx); e != nil {
 		j.Problem = e.Error()
 		phase := "blocked"
 		if ctx.Err() != nil {
 			phase = "interrupted"
 		}
-		if err := j.mark(phase); err != nil {
+		if err := j.enterPhase(phase); err != nil {
 			return errors.Join(e, err)
 		}
 		return fmt.Errorf("%w\nDetails: %s\nResume: kitchen resume %s", e, j.dir, j.ID)
 	}
 	_ = os.Remove(j.path("stop"))
-	if e = j.mark("done"); e != nil {
+	if e = j.enterPhase("done"); e != nil {
 		return e
 	}
-	return status(j.ID)
+	return printStatus(j.ID)
 }
 
 var errUsage = errors.New(usage)
 
 func reposCLI(ctx context.Context) error {
-	p, e := discover(ctx, ".")
+	p, e := discoverProject(ctx, ".")
 	if e != nil {
 		return e
 	}
 	fmt.Println(p.Root)
-	for _, name := range p.names() {
+	for _, name := range p.memberNames() {
 		fmt.Println("  " + name)
 	}
 	return nil
@@ -497,7 +507,7 @@ func reposCLI(ctx context.Context) error {
 func boardCLI(ctx context.Context, id string) error {
 	for {
 		fmt.Print("\033[H\033[2JKitchen  ·  Ctrl-C to close\n\n")
-		if e := status(id); e != nil {
+		if e := printStatus(id); e != nil {
 			return e
 		}
 		select {
@@ -537,7 +547,7 @@ func dispatchCLI(ctx context.Context) error {
 }
 
 func stopCLI(id string) error {
-	j, e := load(id)
+	j, e := loadRun(id)
 	if e != nil {
 		return e
 	}
@@ -560,7 +570,7 @@ func cleanCLI(ctx context.Context, args []string) error {
 	if fs.NArg() != 1 {
 		return errUsage
 	}
-	j, e := load(fs.Arg(0))
+	j, e := loadRun(fs.Arg(0))
 	if e != nil {
 		return e
 	}
@@ -578,7 +588,7 @@ func resumeCLI(ctx context.Context, args []string) error {
 	if fs.NArg() != 1 {
 		return errUsage
 	}
-	j, e := load(fs.Arg(0))
+	j, e := loadRun(fs.Arg(0))
 	if e != nil {
 		return e
 	}
@@ -590,7 +600,7 @@ func resumeCLI(ctx context.Context, args []string) error {
 		defer unlock()
 	}
 	if *extra != 0 {
-		if e = j.extend(*extra); e != nil {
+		if e = j.extendFixes(*extra); e != nil {
 			return e
 		}
 	}
@@ -605,7 +615,7 @@ func resumeCLI(ctx context.Context, args []string) error {
 }
 
 func chefCLI(ctx context.Context, args []string) error {
-	c, goal, e := options(ctx, args)
+	c, goal, e := chefOptions(ctx, args)
 	if errors.Is(e, flag.ErrHelp) {
 		return nil
 	}
@@ -636,7 +646,7 @@ func cli(ctx context.Context, a []string) error {
 	case name == "build":
 		return buildCLI(ctx, args)
 	case name == "doctor":
-		return doctor(ctx, args...)
+		return doctorCLI(ctx, args...)
 	case name == "answer":
 		return answerCLI(ctx, args)
 	case name == "clean":
@@ -652,13 +662,13 @@ func cli(ctx context.Context, a []string) error {
 	case name == "board" && len(args) == 1:
 		return boardCLI(ctx, args[0])
 	case name == "status" && len(args) == 0:
-		return status("")
+		return printStatus("")
 	case name == "status" && len(args) == 1:
-		return status(args[0])
+		return printStatus(args[0])
 	case name == "focus" && len(args) == 2:
-		return focus(ctx, args[0], args[1])
+		return focusAgent(ctx, args[0], args[1])
 	case name == "questions" && len(args) == 1:
-		j, e := load(args[0])
+		j, e := loadRun(args[0])
 		if e != nil {
 			return e
 		}

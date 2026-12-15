@@ -13,33 +13,39 @@ import (
 	"unicode/utf8"
 )
 
-type member struct {
+type Member struct {
 	Name, Identity string
 }
 
-type project struct {
+type Project struct {
 	Root    string
-	Members []member
+	Members []Member
 }
 
-type repository struct {
-	Name                                              string `json:",omitempty"`
-	Identity                                          string `json:",omitempty"`
-	ReadOnly                                          bool   `json:",omitempty"`
-	Repo, Base, BaseRef, Origin, Candidate, Saved, PR string
-	Published                                         bool `json:",omitempty"`
+type Repository struct {
+	Name      string `json:",omitempty"`
+	Identity  string `json:",omitempty"`
+	ReadOnly  bool   `json:",omitempty"`
+	Dir       string `json:"Repo"`
+	Base      string
+	BaseRef   string
+	Origin    string
+	Candidate string
+	Saved     string
+	PR        string
+	Published bool `json:",omitempty"`
 }
 
-type target struct {
-	*Job
-	*repository
+type Target struct {
+	*Run
+	*Repository
 }
 
-func memberName(s string) bool {
+func validMemberName(s string) bool {
 	return filepath.IsLocal(s) && filepath.Base(s) == s && !strings.HasPrefix(s, ".") && strings.TrimSpace(s) == s && utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-func identify(ctx context.Context, dir string) (string, error) {
+func repositoryIdentity(ctx context.Context, dir string) (string, error) {
 	info, e := os.Lstat(dir)
 	if e != nil || !info.IsDir() {
 		return "", fmt.Errorf("expected a repository directory at %q", dir)
@@ -60,8 +66,8 @@ func identify(ctx context.Context, dir string) (string, error) {
 	return fmt.Sprintf("%d:%d", id.Dev, id.Ino), nil
 }
 
-func discover(ctx context.Context, dir string) (project, error) {
-	var p project
+func discoverProject(ctx context.Context, dir string) (Project, error) {
+	var p Project
 	abs, e := filepath.Abs(dir)
 	if e != nil {
 		return p, e
@@ -94,14 +100,14 @@ func discover(ctx context.Context, dir string) (project, error) {
 		if err != nil {
 			return p, err
 		}
-		if !memberName(name) || (!marker.IsDir() && !marker.Mode().IsRegular()) {
+		if !validMemberName(name) || (!marker.IsDir() && !marker.Mode().IsRegular()) {
 			return p, fmt.Errorf("unsupported Git directory %q", path)
 		}
-		key, err := identify(ctx, path)
+		key, err := repositoryIdentity(ctx, path)
 		if err != nil {
 			return p, err
 		}
-		p.Members = append(p.Members, member{name, key})
+		p.Members = append(p.Members, Member{name, key})
 	}
 	if len(p.Members) == 0 {
 		return p, errors.New("run kitchen inside a Git repository or in the parent of Git repositories")
@@ -109,7 +115,7 @@ func discover(ctx context.Context, dir string) (project, error) {
 	return p, nil
 }
 
-func (p project) names() []string {
+func (p Project) memberNames() []string {
 	names := make([]string, len(p.Members))
 	for i, m := range p.Members {
 		names[i] = m.Name
@@ -117,8 +123,8 @@ func (p project) names() []string {
 	return names
 }
 
-func (p project) bind(j *Job, plan Plan) error {
-	j.Repo = p.Root
+func (p Project) selectRepositories(j *Run, plan Plan) error {
+	j.Dir = p.Root
 	if len(p.Members) == 0 {
 		if len(plan.ReadOnly) != 0 || len(plan.Journeys) != 0 {
 			return errors.New("use web, ios and macos for a single repository")
@@ -131,10 +137,10 @@ func (p project) bind(j *Job, plan Plan) error {
 		return nil
 	}
 	selected := map[string]bool{}
-	valid := p.names()
+	valid := p.memberNames()
 	for _, t := range plan.Tasks {
 		if !slices.Contains(valid, t.Repo) {
-			return fmt.Errorf("set each task.repo to one of %s", stringify(valid))
+			return fmt.Errorf("set each task.repo to one of %s", toJSON(valid))
 		}
 		selected[t.Repo] = true
 	}
@@ -147,17 +153,17 @@ func (p project) bind(j *Job, plan Plan) error {
 	}
 	for _, m := range p.Members {
 		if write, ok := selected[m.Name]; ok {
-			j.Repositories = append(j.Repositories, repository{Name: m.Name, Identity: m.Identity, Repo: filepath.Join(p.Root, m.Name), ReadOnly: !write})
+			j.Repositories = append(j.Repositories, Repository{Name: m.Name, Identity: m.Identity, Dir: filepath.Join(p.Root, m.Name), ReadOnly: !write})
 		}
 	}
 	return nil
 }
 
-func (j *Job) validateProject() error {
+func (j *Run) validateProject() error {
 	if len(j.Repositories) == 0 {
 		return nil
 	}
-	if j.Plan == nil || len(j.Plan.Tasks) != len(j.Tasks) || len(j.Tasks) == 0 || !filepath.IsAbs(j.Repo) {
+	if j.Plan == nil || len(j.Plan.Tasks) != len(j.TaskCommits) || len(j.TaskCommits) == 0 || !filepath.IsAbs(j.Dir) {
 		return errors.New("invalid project plan")
 	}
 	assigned := map[string]bool{}
@@ -173,7 +179,7 @@ func (j *Job) validateProject() error {
 	identities := map[string]bool{}
 	for _, r := range j.Repositories {
 		write, ok := assigned[r.Name]
-		if !ok || write == r.ReadOnly || !memberName(r.Name) || r.Repo != filepath.Join(j.Repo, r.Name) || r.Identity == "" {
+		if !ok || write == r.ReadOnly || !validMemberName(r.Name) || r.Dir != filepath.Join(j.Dir, r.Name) || r.Identity == "" {
 			return fmt.Errorf("invalid project member %q", r.Name)
 		}
 		if identities[r.Identity] {
@@ -188,12 +194,12 @@ func (j *Job) validateProject() error {
 	return nil
 }
 
-func (j *Job) checkProject(ctx context.Context) error {
+func (j *Run) checkProject(ctx context.Context) error {
 	if err := j.validateProject(); err != nil {
 		return err
 	}
 	for _, r := range j.Repositories {
-		key, e := identify(ctx, r.Repo)
+		key, e := repositoryIdentity(ctx, r.Dir)
 		if e != nil {
 			return e
 		}
@@ -204,27 +210,27 @@ func (j *Job) checkProject(ctx context.Context) error {
 	return nil
 }
 
-func (j *Job) targets() []target {
+func (j *Run) targets() []Target {
 	if len(j.Repositories) == 0 {
-		return []target{{j, &j.repository}}
+		return []Target{{j, &j.Repository}}
 	}
-	items := make([]target, len(j.Repositories))
+	items := make([]Target, len(j.Repositories))
 	for i := range j.Repositories {
-		items[i] = target{j, &j.Repositories[i]}
+		items[i] = Target{j, &j.Repositories[i]}
 	}
 	return items
 }
 
-func (j *Job) target(name string) target {
+func (j *Run) target(name string) Target {
 	for _, r := range j.targets() {
 		if r.Name == name {
 			return r
 		}
 	}
-	return target{j, nil}
+	return Target{j, nil}
 }
 
-func (j *Job) designer() target {
+func (j *Run) designTarget() Target {
 	for _, t := range j.Plan.Tasks {
 		if t.NeedsDesign {
 			return j.target(t.Repo)
@@ -233,7 +239,7 @@ func (j *Job) designer() target {
 	return j.targets()[0]
 }
 
-func (j *Job) ready() bool {
+func (j *Run) integrated() bool {
 	for _, r := range j.targets() {
 		if r.Candidate == "" {
 			return false
@@ -242,22 +248,22 @@ func (j *Job) ready() bool {
 	return true
 }
 
-func (r target) label() string {
+func (r Target) label() string {
 	if r.Name == "" {
 		return ""
 	}
 	return "[" + r.Name + "] "
 }
 
-func (r target) start(ctx context.Context) error {
+func (r Target) resolveBase(ctx context.Context) error {
 	var e error
 	r.BaseRef = "HEAD"
 	if r.Config.Local {
-		r.Base, e = git(ctx, r.Repo, "rev-parse", "--verify", "HEAD")
+		r.Base, e = git(ctx, r.Dir, "rev-parse", "--verify", "HEAD")
 	} else {
-		r.Origin, e = originID(ctx, r.Repo)
+		r.Origin, e = originID(ctx, r.Dir)
 		if e == nil {
-			r.BaseRef, r.Base, e = remoteBase(ctx, r.Repo)
+			r.BaseRef, r.Base, e = remoteBase(ctx, r.Dir)
 		}
 	}
 	if e != nil {
@@ -269,7 +275,7 @@ func (r target) start(ctx context.Context) error {
 	return nil
 }
 
-func (j *Job) initialize(ctx context.Context) error {
+func (j *Run) resolveBases(ctx context.Context) error {
 	if err := j.checkProject(ctx); err != nil {
 		return err
 	}
@@ -277,13 +283,13 @@ func (j *Job) initialize(ctx context.Context) error {
 		return nil
 	}
 	if !j.Config.Local {
-		if _, e := command(ctx, j.Repo, "gh", "auth", "status", "--active"); e != nil {
+		if _, e := runCommand(ctx, j.Dir, "gh", "auth", "status", "--active"); e != nil {
 			return e
 		}
 	}
 	origins := map[string]bool{}
 	for _, r := range j.targets() {
-		if e := r.start(ctx); e != nil {
+		if e := r.resolveBase(ctx); e != nil {
 			return e
 		}
 		if r.Origin != "" && origins[r.Origin] {
@@ -293,16 +299,16 @@ func (j *Job) initialize(ctx context.Context) error {
 	}
 	return nil
 }
-func (j *Job) bindJourneys(p *Plan) error {
+func (j *Run) assignJourneys(p *Plan) error {
 	seen := map[string]bool{}
 	for _, flow := range p.Journeys {
 		r := j.target(flow.Repo)
-		if r.repository == nil || r.ReadOnly || seen[flow.Repo] || strings.TrimSpace(flow.Web+flow.IOS+flow.Mac) == "" {
+		if r.Repository == nil || r.ReadOnly || seen[flow.Repo] || strings.TrimSpace(flow.Web+flow.IOS+flow.Mac) == "" {
 			return fmt.Errorf("specify one set of UI journeys per affected repository, got %q", flow.Repo)
 		}
 		seen[flow.Repo] = true
 	}
-	for _, platform := range strings.Split(j.Config.UI, ",") {
+	for _, platform := range strings.Split(j.Config.RequiredUI, ",") {
 		field := map[string]*string{"web": &p.Web, "ios": &p.IOS, "macos": &p.Mac}[platform]
 		if field == nil || strings.TrimSpace(*field) != "" {
 			continue
@@ -345,7 +351,7 @@ func (j *Job) bindJourneys(p *Plan) error {
 	return nil
 }
 
-func (r target) journey() Journey {
+func (r Target) journey() Journey {
 	if r.Name == "" {
 		return Journey{"", r.Plan.Web, r.Plan.IOS, r.Plan.Mac}
 	}

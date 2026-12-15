@@ -12,7 +12,7 @@ import (
 )
 
 //go:embed builder.sh
-var builderSetup string
+var builderScript string
 
 func remoteShell(host, mode, script string) []string {
 	required := "no"
@@ -20,8 +20,8 @@ func remoteShell(host, mode, script string) []string {
 	if strings.Split(name[len(name)-1], ".")[0] == "mac-mini" {
 		required = "yes"
 	}
-	cmd := "exec /bin/sh -c " + quote(builderSetup) + " kitchen " + required + " " + quote(mode) + " " + quote(script)
-	return []string{"ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "-o", "ConnectionAttempts=3", host, "zsh -lc " + quote(cmd)}
+	cmd := "exec /bin/sh -c " + shellQuote(builderScript) + " kitchen " + required + " " + shellQuote(mode) + " " + shellQuote(script)
+	return []string{"ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "-o", "ConnectionAttempts=3", host, "zsh -lc " + shellQuote(cmd)}
 }
 
 func cacheCLI(ctx context.Context, args []string) error {
@@ -44,14 +44,14 @@ cd "${KITCHEN_SSD:?}"
 	switch *clear {
 	case "":
 	case "derived-data", "npm", "cocoapods", "swiftpm":
-		script += "find " + quote(*clear) + " -xdev -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +\n"
+		script += "find " + shellQuote(*clear) + " -xdev -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +\n"
 	default:
 		return errors.New("unknown cache name")
 	}
 	script += "du -sh work derived-data npm cocoapods swiftpm tmp artifacts"
 	timed, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	cmd := process(timed, ".", remoteShell(*host, "cache", script)...)
+	cmd := newProcess(timed, ".", remoteShell(*host, "cache", script)...)
 	cmd.Stderr = os.Stderr
 	cmd.Stdout = os.Stdout
 	if e := cmd.Run(); e != nil {

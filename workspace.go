@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 )
 
-func (j *Job) treeRoot(dir string) string {
+func (j *Run) treeGroup(dir string) string {
 	trees := j.path("trees")
 	if dir == "" || filepath.Clean(dir) != dir {
 		return ""
@@ -16,18 +16,18 @@ func (j *Job) treeRoot(dir string) string {
 	if filepath.Dir(dir) == trees {
 		return dir
 	}
-	if len(j.Repositories) > 0 && filepath.Dir(filepath.Dir(dir)) == trees && j.target(filepath.Base(dir)).repository != nil {
+	if len(j.Repositories) > 0 && filepath.Dir(filepath.Dir(dir)) == trees && j.target(filepath.Base(dir)).Repository != nil {
 		return filepath.Dir(dir)
 	}
 	return ""
 }
 
-func (r target) owns(dir string) bool {
-	group := r.treeRoot(dir)
+func (r Target) owns(dir string) bool {
+	group := r.treeGroup(dir)
 	return group != "" && filepath.Join(group, r.Name) == dir
 }
 
-func (r target) removeTree(ctx context.Context, dir string, discard bool) error {
+func (r Target) removeTree(ctx context.Context, dir string, discard bool) error {
 	if !r.owns(dir) {
 		return fmt.Errorf("invalid checkout %q", dir)
 	}
@@ -45,10 +45,10 @@ func (r target) removeTree(ctx context.Context, dir string, discard bool) error 
 	} else if _, e := git(ctx, dir, "symbolic-ref", "-q", "HEAD"); e == nil {
 		return fmt.Errorf("checkout is on a named branch: %s", dir)
 	}
-	return r.worktree(ctx, append(args, dir)...)
+	return r.gitWorktree(ctx, append(args, dir)...)
 }
 
-func (j *Job) removeGroup(ctx context.Context, dir string, discard bool) error {
+func (j *Run) removeTreeGroup(ctx context.Context, dir string, discard bool) error {
 	if dir == "" || filepath.Dir(dir) != j.path("trees") {
 		return errors.New("invalid checkout group")
 	}
@@ -71,7 +71,7 @@ func (j *Job) removeGroup(ctx context.Context, dir string, discard bool) error {
 	var errs []error
 	for _, item := range items {
 		r := j.target(item.Name())
-		if r.repository == nil || !item.IsDir() {
+		if r.Repository == nil || !item.IsDir() {
 			errs = append(errs, fmt.Errorf("unexpected file in checkout group %q: %q", dir, item.Name()))
 			continue
 		}
@@ -85,7 +85,7 @@ func (j *Job) removeGroup(ctx context.Context, dir string, discard bool) error {
 	return os.Remove(dir)
 }
 
-func (j *Job) revisions() map[string]string {
+func (j *Run) candidateHeads() map[string]string {
 	heads := map[string]string{}
 	for _, r := range j.Repositories {
 		heads[r.Name] = r.Candidate
@@ -93,7 +93,7 @@ func (j *Job) revisions() map[string]string {
 	return heads
 }
 
-func (j *Job) assemble(ctx context.Context, group, owner string, heads map[string]string) error {
+func (j *Run) placeSiblings(ctx context.Context, group, owner string, heads map[string]string) error {
 	if len(j.Repositories) == 0 {
 		return nil
 	}
@@ -107,7 +107,7 @@ func (j *Job) assemble(ctx context.Context, group, owner string, heads map[strin
 		path := filepath.Join(group, r.Name)
 		sha := heads[r.Name]
 		if _, err := os.Lstat(path); err == nil {
-			if sha != "" && pristine(ctx, path, sha) == nil {
+			if sha != "" && requirePristine(ctx, path, sha) == nil {
 				continue
 			}
 			if e := r.removeTree(ctx, path, false); e != nil {
@@ -119,23 +119,23 @@ func (j *Job) assemble(ctx context.Context, group, owner string, heads map[strin
 		if sha == "" {
 			continue
 		}
-		if e := r.worktree(ctx, "add", "--detach", path, sha); e != nil {
+		if e := r.gitWorktree(ctx, "add", "--detach", path, sha); e != nil {
 			return e
 		}
 	}
 	return nil
 }
 
-func (j *Job) verifyGroup(ctx context.Context, group, owner string, heads map[string]string) error {
+func (j *Run) verifySiblings(ctx context.Context, group, owner string, heads map[string]string) error {
 	for name, sha := range heads {
 		if name == owner {
 			continue
 		}
-		if j.target(name).repository == nil || name == "" {
+		if j.target(name).Repository == nil || name == "" {
 			return fmt.Errorf("invalid reference %q", name)
 		}
 		dir := filepath.Join(group, name)
-		if e := pristine(ctx, dir, sha); e != nil {
+		if e := requirePristine(ctx, dir, sha); e != nil {
 			return fmt.Errorf("reference %q: %w", name, e)
 		}
 		if owner != "" {
@@ -151,7 +151,7 @@ func (j *Job) verifyGroup(ctx context.Context, group, owner string, heads map[st
 	return nil
 }
 
-func (r target) scope(heads map[string]string) string {
+func (r Target) scopeNote(heads map[string]string) string {
 	if r.Name == "" {
 		return ""
 	}
@@ -161,23 +161,23 @@ func (r target) scope(heads map[string]string) string {
 			names = append(names, "../"+repo.Name)
 		}
 	}
-	return fmt.Sprintf("Assigned repository: %s. Paths in your task are relative to this checkout. Available read-only sibling checkouts: %s. Use only these committed snapshots for cross-repository references. Never edit them or seek out the user's working copies.\n", stringify(r.Name), stringify(names))
+	return fmt.Sprintf("Assigned repository: %s. Paths in your task are relative to this checkout. Available read-only sibling checkouts: %s. Use only these committed snapshots for cross-repository references. Never edit them or seek out the user's working copies.\n", toJSON(r.Name), toJSON(names))
 }
 
-func (r target) work(ctx context.Context, dir, role, agent, assignment string, heads map[string]string) ([]string, error) {
+func (r Target) implementBesideSiblings(ctx context.Context, dir, role, agent, assignment string, heads map[string]string) ([]string, error) {
 	group := filepath.Dir(dir)
-	if err := r.assemble(ctx, group, r.Name, heads); err != nil {
+	if err := r.placeSiblings(ctx, group, r.Name, heads); err != nil {
 		return nil, err
 	}
-	ids, err := r.implement(ctx, dir, role, agent, r.scope(heads)+assignment, heads)
+	ids, err := r.implement(ctx, dir, role, agent, r.scopeNote(heads)+assignment, heads)
 	if err != nil {
 		return nil, err
 	}
-	return ids, r.verifyGroup(ctx, group, r.Name, heads)
+	return ids, r.verifySiblings(ctx, group, r.Name, heads)
 }
 
-func (j *Job) inputs(i int) map[string][]string {
-	ancestors := make([]uint32, len(j.Tasks))
+func (j *Run) taskInputs(i int) map[string][]string {
+	ancestors := make([]uint32, len(j.TaskCommits))
 	for n, t := range j.Plan.Tasks {
 		for _, k := range t.After {
 			ancestors[n] |= ancestors[k-1] | (1 << (k - 1))
@@ -196,13 +196,13 @@ func (j *Job) inputs(i int) map[string][]string {
 	inputs := map[string][]string{}
 	for n, t := range j.Plan.Tasks {
 		if (required&^included[t.Repo])&(1<<n) != 0 {
-			inputs[t.Repo] = append(inputs[t.Repo], j.Tasks[n])
+			inputs[t.Repo] = append(inputs[t.Repo], j.TaskCommits[n])
 		}
 	}
 	return inputs
 }
 
-func (r target) prerequisites(ctx context.Context, inputs map[string][]string) (map[string]string, error) {
+func (r Target) siblingHeads(ctx context.Context, inputs map[string][]string) (map[string]string, error) {
 	heads := map[string]string{}
 	for _, peer := range r.targets() {
 		if peer.ReadOnly {
@@ -213,7 +213,7 @@ func (r target) prerequisites(ctx context.Context, inputs map[string][]string) (
 		if peer.Name == r.Name || len(commits) == 0 {
 			continue
 		}
-		sha, e := peer.combine(ctx, commits)
+		sha, e := peer.mergeCommits(ctx, commits)
 		if e != nil {
 			return nil, fmt.Errorf("%s%w", peer.label(), e)
 		}
@@ -222,13 +222,13 @@ func (r target) prerequisites(ctx context.Context, inputs map[string][]string) (
 	return heads, nil
 }
 
-func (j *Job) integrate(ctx context.Context) error {
-	inputs := j.inputs(-1)
+func (j *Run) integrate(ctx context.Context) error {
+	inputs := j.taskInputs(-1)
 	for _, r := range j.targets() {
 		if r.Candidate != "" {
 			continue
 		}
-		sha, e := r.combine(ctx, inputs[r.Name])
+		sha, e := r.mergeCommits(ctx, inputs[r.Name])
 		if e != nil {
 			return fmt.Errorf("%s%w", r.label(), e)
 		}
@@ -237,11 +237,11 @@ func (j *Job) integrate(ctx context.Context) error {
 	return nil
 }
 
-func (j *Job) roleLabel(role string) string {
+func (j *Run) roleLabel(role string) string {
 	if len(j.Repositories) == 0 {
 		return ""
 	}
-	if i, ok := j.workerTask(role); ok {
+	if i, ok := j.workerIndex(role); ok {
 		return j.target(j.Plan.Tasks[i].Repo).label()
 	}
 	return ""

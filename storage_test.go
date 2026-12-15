@@ -26,10 +26,10 @@ func TestVolumeGuard(t *testing.T) {
 	} {
 		must(t, os.WriteFile(filepath.Join(home, name), []byte("#!/bin/sh\n"+script+"\n"), 0700))
 	}
-	setup := strings.NewReplacer("volume=/Volumes/SSD", "volume=\"$VOLUME\"", "/usr/bin/lockf", "lockf").Replace(builderSetup)
+	setup := strings.NewReplacer("volume=/Volumes/SSD", "volume=\"$VOLUME\"", "/usr/bin/lockf", "lockf").Replace(builderScript)
 	check := func(want string) {
 		t.Helper()
-		cmd := process(t.Context(), home, "/bin/sh", "-c", setup, "kitchen", "yes", "build", `echo "started:$KITCHEN_SSD"`)
+		cmd := newProcess(t.Context(), home, "/bin/sh", "-c", setup, "kitchen", "yes", "build", `echo "started:$KITCHEN_SSD"`)
 		out, err := cmd.CombinedOutput()
 		if !strings.Contains(string(out), want) || (err == nil) != strings.HasPrefix(want, "started:") || (err != nil && strings.Contains(string(out), "started:")) {
 			t.Fatalf("expected %q got %q %v", want, out, err)
@@ -77,15 +77,15 @@ func TestDefaultBuilder(t *testing.T) {
 	must(t, os.Unsetenv("KITCHEN_BUILD_HOST"))
 	check := func(want string, args ...string) {
 		t.Helper()
-		c, _, e := options(t.Context(), args)
+		c, _, e := chefOptions(t.Context(), args)
 		must(t, e)
 		if c.BuildHost != want {
 			t.Fatalf("got %q want %q", c.BuildHost, want)
 		}
 	}
 	check("")
-	must(t, os.MkdirAll(root(), 0700))
-	path := filepath.Join(root(), "build-host")
+	must(t, os.MkdirAll(stateDir(), 0700))
+	path := filepath.Join(stateDir(), "build-host")
 	must(t, os.WriteFile(path, []byte("mac-mini\n"), 0600))
 	check("mac-mini")
 	check("mac-mini", "--local")
@@ -97,7 +97,7 @@ func TestDefaultBuilder(t *testing.T) {
 	check("")
 	must(t, os.Unsetenv("KITCHEN_BUILD_HOST"))
 	must(t, os.WriteFile(path, []byte("host\nother"), 0600))
-	if _, _, e := options(t.Context(), nil); e == nil {
+	if _, _, e := chefOptions(t.Context(), nil); e == nil {
 		t.Fatal("malformed defaults silently accepted")
 	}
 }

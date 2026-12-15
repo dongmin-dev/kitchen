@@ -1,0 +1,19 @@
+[
+  {
+    "ID": "ID",
+    "From": "From",
+    "Question": "Question",
+    "Created": "2026-01-02T03:04:05Z",
+    "Deadline": "2026-01-02T03:04:05Z",
+    "Notified": true,
+    "Answer": "Answer",
+    "Shared": [
+      "Shared"
+    ],
+    "Acknowledged": {
+      "Acknowledged": "2026-01-02T03:04:05Z"
+    },
+    "Closed": "Closed",
+    "Resolved": "2026-01-02T03:04:05Z"
+  }
+]

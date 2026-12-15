@@ -7,30 +7,30 @@ import (
 	"strings"
 )
 
-func (j *Job) refresh(ctx context.Context) (bool, error) {
+func (j *Run) updateBase(ctx context.Context) (bool, error) {
 	changed := false
 	for _, r := range j.targets() {
-		updated, e := r.refresh(ctx)
+		updated, e := r.updateBase(ctx)
 		if e != nil {
 			return false, fmt.Errorf("%s%w", r.label(), e)
 		}
 		changed = changed || updated
 	}
 	if changed {
-		j.Refreshes++
+		j.BaseUpdates++
 	}
 	return changed, nil
 }
 
-func (r target) needsPush(ctx context.Context) (bool, error) {
-	id, e := originID(ctx, r.Repo)
+func (r Target) needsPush(ctx context.Context) (bool, error) {
+	id, e := originID(ctx, r.Dir)
 	if e != nil {
 		return false, e
 	}
 	if id != r.Origin {
 		return false, errors.New("origin changed, publication stopped")
 	}
-	refs, e := remoteHeads(ctx, r.Repo, "refs/heads/"+r.branch())
+	refs, e := remoteHeads(ctx, r.Dir, "refs/heads/"+r.resultBranch())
 	if e != nil {
 		return false, e
 	}
@@ -49,20 +49,20 @@ func (r target) needsPush(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-func (r target) preflight(ctx context.Context) (string, error) {
+func (r Target) preflight(ctx context.Context) (string, error) {
 	if r.Candidate == "" || (!r.ReadOnly && r.Saved != r.Candidate) {
 		return "", errors.New("missing verified revision")
 	}
 	if !r.ReadOnly {
-		changes, e := git(ctx, r.Repo, "diff", "--name-only", r.Base, r.Candidate)
+		changes, e := git(ctx, r.Dir, "diff", "--name-only", r.Base, r.Candidate)
 		if e != nil {
 			return "", e
 		}
 		if changes == "" {
 			return "", errors.New("no remaining diff against the base")
 		}
-		ref := "refs/heads/" + r.branch()
-		current, e := git(ctx, r.Repo, "for-each-ref", "--format=%(objectname)", ref)
+		ref := "refs/heads/" + r.resultBranch()
+		current, e := git(ctx, r.Dir, "for-each-ref", "--format=%(objectname)", ref)
 		if e != nil {
 			return "", e
 		}
@@ -79,10 +79,10 @@ func (r target) preflight(ctx context.Context) (string, error) {
 	if r.ReadOnly {
 		return "", nil
 	}
-	return r.destination(ctx)
+	return r.pushRepository(ctx)
 }
 
-func (j *Job) publish(ctx context.Context) error {
+func (j *Run) publish(ctx context.Context) error {
 	if err := j.checkProject(ctx); err != nil {
 		return err
 	}
@@ -103,7 +103,7 @@ func (j *Job) publish(ctx context.Context) error {
 		}
 	}
 	j.Releasing = true
-	if e := j.mark("publishing"); e != nil {
+	if e := j.enterPhase("publishing"); e != nil {
 		return e
 	}
 	for _, r := range j.targets() {
@@ -114,7 +114,7 @@ func (j *Job) publish(ctx context.Context) error {
 			return fmt.Errorf("%s%w", r.label(), e)
 		}
 		r.Published = true
-		if e := save(j.path("run.json"), j); e != nil {
+		if e := saveJSON(j.path("run.json"), j); e != nil {
 			return e
 		}
 	}

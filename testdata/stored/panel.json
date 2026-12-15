@@ -1,0 +1,21 @@
+{
+  "DeletePending": true,
+  "Peers": {
+    "Peers": "Peers"
+  },
+  "Decisions": [
+    "Decisions"
+  ],
+  "Terminal": "Terminal",
+  "CodexID": "CodexID",
+  "Recheck": true,
+  "Pending": "Pending",
+  "Revision": "Revision",
+  "Role": "Role",
+  "Provider": "Provider",
+  "Name": "Name",
+  "Workspace": "Workspace",
+  "Pane": "Pane",
+  "State": "State",
+  "Dir": "Dir"
+}

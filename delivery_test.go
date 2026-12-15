@@ -31,31 +31,31 @@ func TestPromptDelivery(t *testing.T) {
 	} {
 		t.Run(tc.mode+"-"+tc.provider, func(t *testing.T) {
 			fixture(t, tc.mode)
-			j, e := testJob(t, "--local")
+			j, e := dispatchTestRun(t, "--local")
 			must(t, e)
-			dir, e := j.target("").tree(t.Context(), "worker-1", j.Base)
+			dir, e := j.target("").newTree(t.Context(), "worker-1", j.Base)
 			must(t, e)
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			var r Report
-			e = j.agent(ctx, dir, "worker-1", tc.provider, "high", "Implement only task 1: write a", reportSchema, &r)
-			ps := panels(j)
+			e = j.runAgent(ctx, dir, "worker-1", tc.provider, "high", "Implement only task 1: write a", reportSchema, &r)
+			ps := openPanels(j)
 			if len(ps) != 1 {
 				t.Fatal(ps)
 			}
 			p := ps[0]
 			if tc.problem != "" {
-				if e == nil || !strings.Contains(e.Error(), tc.problem) || p.Pending == "" || p.State != "stopped" {
+				if e == nil || !strings.Contains(e.Error(), tc.problem) || p.PendingResult == "" || p.State != "stopped" {
 					t.Fatal(e, p)
 				}
 				t.Setenv("MODE", "disappeared")
-				must(t, j.reconcile(t.Context(), false))
-				if panels(j)[0].Pending != "" {
+				must(t, j.settlePendingHandoffs(t.Context(), false))
+				if openPanels(j)[0].PendingResult != "" {
 					t.Fatal("vanished agent still holds its assignment")
 				}
 			} else {
 				must(t, e)
-				if r.Status != "PASS" || p.Pending != "" || p.State != "finished" || read(t, filepath.Join(dir, "a")) != "a\n" {
+				if r.Status != "PASS" || p.PendingResult != "" || p.State != "finished" || read(t, filepath.Join(dir, "a")) != "a\n" {
 					t.Fatal(p, r)
 				}
 				if strings.Count(read(t, os.Getenv("TRACE")), "worker1 ") != 1 {

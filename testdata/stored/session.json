@@ -1,0 +1,23 @@
+{
+  "Repo": "Repo",
+  "Members": [
+    {
+      "Name": "Name",
+      "Identity": "Identity"
+    }
+  ],
+  "Config": {
+    "Local": true,
+    "Figma": true,
+    "BuildHost": "BuildHost",
+    "Jobs": 7,
+    "Fixes": 7,
+    "Minutes": 7,
+    "Chef": "Chef",
+    "Claude": "Claude",
+    "Codex": "Codex",
+    "Policy": "Policy",
+    "Test": "Test",
+    "UI": "UI"
+  }
+}

@@ -16,7 +16,7 @@ import (
 )
 
 func (target Target) cachedCheck(ctx context.Context, check Check) Report {
-	if strings.HasPrefix(check.name, "ui-") {
+	if check.walksUI() {
 		return target.runCheck(ctx, check)
 	}
 	directions, err := target.chefAnswers("")
@@ -68,7 +68,7 @@ func screenshots(dir string) []string {
 func (target Target) compareWithFigma(ctx context.Context, reports []Report) (report Report) {
 	report.Status = verdictError
 	defer func() {
-		report.Name = "figma-review"
+		report.Name = figmaReviewCheck
 		if report.Repo == "" {
 			report.Repo = target.Name
 		}
@@ -76,7 +76,7 @@ func (target Target) compareWithFigma(ctx context.Context, reports []Report) (re
 	var files []string
 	sources := map[string]string{}
 	for _, report := range reports {
-		if strings.HasPrefix(report.Name, "ui-") {
+		if isUICheck(report.Name) {
 			if report.Status != verdictPass {
 				return Report{Status: verdictBlocked, Detail: "UI evidence unavailable"}
 			}
@@ -89,7 +89,7 @@ func (target Target) compareWithFigma(ctx context.Context, reports []Report) (re
 	if len(files) == 0 {
 		return Report{Status: verdictBlocked, Detail: "no UI evidence to compare"}
 	}
-	dir, err := target.workerTree(ctx, "designer", target.Candidate)
+	dir, err := target.workerTree(ctx, designerRole, target.Candidate)
 	if err != nil {
 		report.Detail = err.Error()
 		return
@@ -99,7 +99,7 @@ func (target Target) compareWithFigma(ctx context.Context, reports []Report) (re
 		prompt += "\nScreenshots by repository and platform: " + toJSON(sources) + "\nOn FAIL set repo to the exact repository that needs the UI fix."
 	}
 	var answer Report
-	if err = target.runAgent(ctx, dir, "designer", "claude", "high", prompt, target.projectReportSchema(), &answer); err != nil {
+	if _, err = target.runAgent(ctx, Assignment{Dir: dir, Role: designerRole, Provider: claude, Effort: "high", Prompt: prompt, Schema: target.projectReportSchema()}, &answer); err != nil {
 		report.Detail = err.Error()
 		return
 	}

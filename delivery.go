@@ -29,7 +29,7 @@ func assignmentPrompt(role, task string) string {
 func (agent HerdrAgent) acceptsPrompt(fresh bool) bool {
 	// Herdr can recognize a fresh Codex composer before its first idle event.
 	return agent.InteractiveReady && !agent.LaunchPending && (agent.Status.awaitsInput() ||
-		(fresh && agent.Provider == "codex" && agent.Status == agentUnknown))
+		(fresh && agent.Provider == codex && agent.Status == agentUnknown))
 }
 
 func (panel *Panel) waitReady(ctx context.Context, fresh bool) (HerdrAgent, error) {
@@ -71,9 +71,9 @@ func showsDialog(lines []string) bool {
 	return slices.ContainsFunc(dialogFooters, func(hint string) bool { return strings.Contains(footer, hint) })
 }
 
-func composerDraft(screen, provider string) (draft string, found bool) {
+func composerDraft(screen string, provider Provider) (draft string, found bool) {
 	marker := "›"
-	if provider == "claude" {
+	if provider == claude {
 		marker = "❯"
 	}
 	lines := strings.Split(screen, "\n")

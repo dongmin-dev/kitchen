@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -352,7 +353,7 @@ func chefOptions(ctx context.Context, args []string) (Config, string, error) {
 	flags.IntVar(&config.MaxParallel, "jobs", 4, "max simultaneous workers or checks (1–8)")
 	flags.IntVar(&config.MaxFixes, "fixes", 3, "max automatic correction rounds (0–10)")
 	flags.IntVar(&config.TimeoutMinutes, "minutes", 45, "timeout per agent or test in minutes (1–1440)")
-	flags.StringVar(&config.Workers, "workers", "mixed", "mixed, claude or codex")
+	flags.StringVar(&config.Workers, "workers", chefPicksProvider, "mixed, claude or codex")
 	flags.StringVar(&config.RequiredUI, "ui", "", "additional required UI checks, comma-separated: web,ios,macos")
 	flags.StringVar(&config.TestCommand, "test", "", "exact command in each changed repository (sh -c)")
 	flags.StringVar(&config.ChefModel, "chef-model", envOr("KITCHEN_CHEF", "claude-mythos-5-2"), "Claude planner model")
@@ -364,7 +365,7 @@ func chefOptions(ctx context.Context, args []string) (Config, string, error) {
 	if !validHost(config.BuildHost) {
 		return config, "", errors.New("invalid build host")
 	}
-	if config.MaxParallel < 1 || config.MaxParallel > 8 || config.MaxFixes < 0 || config.MaxFixes > 10 || config.TimeoutMinutes < 1 || config.TimeoutMinutes > 1440 || !(config.Workers == "mixed" || config.Workers == "codex" || config.Workers == "claude") {
+	if config.MaxParallel < 1 || config.MaxParallel > 8 || config.MaxFixes < 0 || config.MaxFixes > 10 || config.TimeoutMinutes < 1 || config.TimeoutMinutes > 1440 || !slices.Contains([]string{chefPicksProvider, string(claude), string(codex)}, config.Workers) {
 		return config, "", errors.New("invalid options, see chef -h")
 	}
 	if config.RequiredUI != "" {

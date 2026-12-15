@@ -13,30 +13,48 @@ import (
 
 const fixLimitReached = "automatic fix limit reached, inspect the findings with status"
 
-type Check struct{ name, provider, instructions string }
+type Check struct {
+	name         string
+	provider     Provider
+	instructions string
+}
+
+const (
+	testsCheck       = "tests"
+	integrationCheck = "integration"
+	figmaReviewCheck = "figma-review"
+)
+
+func reviewCheck(reviewer Provider) string { return "review-" + string(reviewer) }
+func uiCheck(platform string) string       { return "ui-" + platform }
+func isUICheck(name string) bool           { return strings.HasPrefix(name, "ui-") }
+func (check Check) walksUI() bool          { return isUICheck(check.name) }
+func (check Check) reviews() bool          { return strings.HasPrefix(check.name, "review-") }
+
+const reviewInstructions = `Independently review the complete diff and surrounding code for correctness, regressions and missed acceptance criteria. Report only actionable findings with file and line references. State severity, reproducible trigger and observable impact. FAIL for a demonstrated defect, data loss or missing requirement. Separate optional polish from blockers. Do not require compatibility with private development snapshots unless explicitly required. Verify the UI coverage specified by the plan. A required journey missing from the plan is BLOCKED. Do not duplicate the test runner.`
+
+const testInstructions = `Install dependencies if needed. Prefer npm ci --prefer-offline, Jest --runInBand and low parallelism on memory-constrained machines. Discover and run the relevant automated tests, build or static checks. For documentation-only work or repositories without runnable tests inspect the actual diff against acceptance criteria and run git diff --check against the base. State exactly what was and was not executed. Missing required tests or dependencies cannot be silently skipped.`
 
 func (target Target) plannedChecks() []Check {
 	var checks []Check
-	seen := map[string]bool{}
+	reviewers := map[Provider]bool{}
 	for _, task := range target.Plan.Tasks {
-		if task.Repo != target.Name {
+		reviewer := task.Agent.other()
+		if task.Repo != target.Name || reviewers[reviewer] {
 			continue
 		}
-		reviewer := otherProvider(task.Agent)
-		if !seen[reviewer] {
-			checks = append(checks, Check{"review-" + reviewer, reviewer, `Independently review the complete diff and surrounding code for correctness, regressions and missed acceptance criteria. Report only actionable findings with file and line references. State severity, reproducible trigger and observable impact. FAIL for a demonstrated defect, data loss or missing requirement. Separate optional polish from blockers. Do not require compatibility with private development snapshots unless explicitly required. Verify the UI coverage specified by the plan. A required journey missing from the plan is BLOCKED. Do not duplicate the test runner.`})
-			seen[reviewer] = true
-		}
+		reviewers[reviewer] = true
+		checks = append(checks, Check{reviewCheck(reviewer), reviewer, reviewInstructions})
 	}
-	checks = append(checks, Check{"tests", "codex", `Install dependencies if needed. Prefer npm ci --prefer-offline, Jest --runInBand and low parallelism on memory-constrained machines. Discover and run the relevant automated tests, build or static checks. For documentation-only work or repositories without runnable tests inspect the actual diff against acceptance criteria and run git diff --check against the base. State exactly what was and was not executed. Missing required tests or dependencies cannot be silently skipped.`})
+	checks = append(checks, Check{testsCheck, codex, testInstructions})
 	flow := target.journey()
-	for _, ui := range []struct{ n, s, tool string }{
+	for _, ui := range []struct{ platform, journey, tool string }{
 		{"web", flow.Web, "Use an isolated Playwright browser context against a local server on a free port."},
 		{"ios", flow.IOS, "Follow Kitchen simulator instructions exactly."},
 		{"macos", flow.Mac, "Prefer Computer Use with a separate testing profile. If unavailable try agent-device --platform macos. Never change system privacy permissions or operate unrelated apps."},
 	} {
-		if strings.TrimSpace(ui.s) != "" {
-			checks = append(checks, Check{"ui-" + ui.n, "codex", ui.tool + " Actually walk this flow: " + ui.s + ". Save PNG or JPEG screenshots in the specified evidence directory and cite the filenames. A build alone cannot pass. If you cannot exercise the actual UI return BLOCKED."})
+		if strings.TrimSpace(ui.journey) != "" {
+			checks = append(checks, Check{uiCheck(ui.platform), codex, ui.tool + " Actually walk this flow: " + ui.journey + ". Save PNG or JPEG screenshots in the specified evidence directory and cite the filenames. A build alone cannot pass. If you cannot exercise the actual UI return BLOCKED."})
 		}
 	}
 	return checks
@@ -76,7 +94,7 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 	}()
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(target.Config.TimeoutMinutes)*time.Minute)
 	defer cancel()
-	if check.name == "ui-macos" || check.name == "ui-ios" {
+	if check.name == uiCheck("macos") || check.name == uiCheck("ios") {
 		file, err := acquireLock(ctx, check.name)
 		if err != nil {
 			report.Detail = err.Error()
@@ -101,7 +119,7 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 			report.Detail = err.Error()
 		}
 	}()
-	if check.name == "ui-ios" {
+	if check.name == uiCheck("ios") {
 		role, cleanup, err := target.prepareSimulator(ctx, dir)
 		if cleanup != nil {
 			defer func() {
@@ -118,7 +136,7 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 		}
 		check.instructions = role + " " + check.instructions
 	}
-	if check.name == "tests" && target.Config.TestCommand != "" {
+	if check.name == testsCheck && target.Config.TestCommand != "" {
 		log, err := target.runTestCommand(ctx, dir)
 		switch {
 		case log == "":
@@ -166,7 +184,7 @@ func (target Target) askCheck(ctx context.Context, dir string, check Check, head
 		report.Detail = err.Error()
 		return
 	}
-	if check.name == "tests" {
+	if check.name == testsCheck {
 		scratch, err := os.MkdirTemp(target.dir, "test-build-")
 		if err != nil {
 			report.Detail = err.Error()
@@ -187,16 +205,16 @@ func (target Target) askCheck(ctx context.Context, dir string, check Check, head
 	}
 	prompt := target.brief() + target.scopeNote(heads) + fmt.Sprintf("Inspect git diff %s..%s. Run ID %s. Evidence directory: %s\n", target.Base, target.Candidate, target.ID, evidence) + check.instructions + verdictRules
 	effort := "medium"
-	if strings.HasPrefix(check.name, "review-") {
+	if check.reviews() {
 		effort = "high"
 	}
 	var answer Report
-	if err = target.runAgent(ctx, dir, target.checkRole(check.name), check.provider, effort, prompt, reportSchema, &answer); err != nil {
+	if _, err = target.runAgent(ctx, Assignment{Dir: dir, Role: target.checkRole(check.name), Provider: check.provider, Effort: effort, Prompt: prompt, Schema: reportSchema}, &answer); err != nil {
 		report.Detail = err.Error()
 		return
 	}
-	testCommandFailed := check.name == "tests" && target.Config.TestCommand != ""
-	missingScreenshot := strings.HasPrefix(check.name, "ui-") && len(screenshots(evidence)) == 0
+	testCommandFailed := check.name == testsCheck && target.Config.TestCommand != ""
+	missingScreenshot := check.walksUI() && len(screenshots(evidence)) == 0
 	switch answer.Status {
 	case verdictPass, verdictFail, verdictBlocked, verdictSkipped, verdictError:
 	default:

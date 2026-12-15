@@ -38,7 +38,7 @@ func TestPromptDelivery(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			var report Report
-			err = run.runAgent(ctx, dir, "worker-1", scenario.provider, "high", "Implement only task 1: write a", reportSchema, &report)
+			_, err = run.runAgent(ctx, Assignment{Dir: dir, Role: "worker-1", Provider: Provider(scenario.provider), Effort: "high", Prompt: "Implement only task 1: write a", Schema: reportSchema}, &report)
 			panels := openPanels(run)
 			if len(panels) != 1 {
 				t.Fatal(panels)
@@ -83,7 +83,7 @@ func TestComposer(t *testing.T) {
 		{"───\n› Ask Codex to do anything\n───", "codex", "Ask Codex to do anything", true},
 		{"no draft", "codex", "", false},
 	} {
-		if got, ok := composerDraft(scenario.screen, scenario.provider); got != scenario.want || ok != scenario.ok {
+		if got, ok := composerDraft(scenario.screen, Provider(scenario.provider)); got != scenario.want || ok != scenario.ok {
 			t.Errorf("composerDraft(%q) = %q %t", scenario.screen, got, ok)
 		}
 	}

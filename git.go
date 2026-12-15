@@ -365,7 +365,7 @@ func (target Target) publish(ctx context.Context, destination string) error {
 		var body strings.Builder
 		fmt.Fprintf(&body, "## Changes\n\n%s\n\n## Verification\n\nCommit %s\n\n", target.Plan.Title, target.Candidate)
 		for _, report := range target.Reports {
-			if report.Repo != target.Name && report.Name != "integration" && report.Name != "figma-review" {
+			if report.Repo != target.Name && report.Name != integrationCheck && report.Name != figmaReviewCheck {
 				continue
 			}
 			fmt.Fprintf(&body, "- %s · %s\n", report.Name, report.Status)

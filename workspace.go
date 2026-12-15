@@ -164,12 +164,12 @@ func (target Target) scopeNote(heads map[string]string) string {
 	return fmt.Sprintf("Assigned repository: %s. Paths in your task are relative to this checkout. Available read-only sibling checkouts: %s. Use only these committed snapshots for cross-repository references. Never edit them or seek out the user's working copies.\n", toJSON(target.Name), toJSON(names))
 }
 
-func (target Target) implementBesideSiblings(ctx context.Context, dir, role, agent, assignment string, heads map[string]string) ([]string, error) {
+func (target Target) implementBesideSiblings(ctx context.Context, dir, role string, provider Provider, instructions string, heads map[string]string) ([]string, error) {
 	group := filepath.Dir(dir)
 	if err := target.placeSiblings(ctx, group, target.Name, heads); err != nil {
 		return nil, err
 	}
-	ids, err := target.implement(ctx, dir, role, agent, target.scopeNote(heads)+assignment, heads)
+	ids, err := target.implement(ctx, dir, role, provider, target.scopeNote(heads)+instructions, heads)
 	if err != nil {
 		return nil, err
 	}

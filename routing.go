@@ -14,7 +14,7 @@ func (run *Run) owningTask(ctx context.Context, failure Report) int {
 			continue
 		}
 		points := 0
-		if task.NeedsDesign && (strings.HasPrefix(failure.Name, "ui-") || failure.Name == "figma-review") {
+		if task.NeedsDesign && (isUICheck(failure.Name) || failure.Name == figmaReviewCheck) {
 			points = 2
 		}
 		for _, path := range task.Paths {
@@ -107,7 +107,7 @@ func (run *Run) runChecks(ctx context.Context) []Report {
 		}
 		for _, check := range target.plannedChecks() {
 			item := assignment{target, check}
-			if strings.HasPrefix(check.name, "ui-") {
+			if check.walksUI() {
 				uiChecks = append(uiChecks, item)
 			} else {
 				coreChecks = append(coreChecks, item)

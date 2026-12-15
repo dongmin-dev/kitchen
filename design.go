@@ -14,7 +14,7 @@ var frameIDPattern = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
 var figmaFilePattern = regexp.MustCompile(`https://(?:www\.)?figma\.com/(?:design|file)/([A-Za-z0-9_-]+)`)
 
 type Design struct {
-	Status Verdict   `json:"status"`
+	Status Verdict  `json:"status"`
 	URL    string   `json:"url"`
 	Detail string   `json:"detail"`
 	Frames []string `json:"frames"`
@@ -114,7 +114,7 @@ This is a Figma-only run in an isolated directory with no checkout. Inspect exis
 		if recheck {
 			base = target.Candidate
 		}
-		dir, err = target.workerTree(ctx, "designer", base)
+		dir, err = target.workerTree(ctx, designerRole, base)
 		if !recheck {
 			prompt += `
 Use the specified file when provided, otherwise create a new design file. Use editable frames, components, variants, color and type styles, auto layout and appropriate themes. Show the specified web and mobile states and transitions. Include spacing, typography, colors, interaction and motion in the developer specification.`
@@ -128,7 +128,7 @@ Use the specified file when provided, otherwise create a new design file. Use ed
 Recheck the existing handoff against the shared decisions. Inspect the existing frames and update only the affected design in the same file if needed. Never create another file. Return the same file URL, complete frame IDs and a refreshed specification describing the change or why none was needed.`
 	}
 	var design Design
-	applied, err := run.runAgentBesideSiblings(ctx, dir, "designer", "claude", "high", prompt, designSchema, &design, nil)
+	applied, err := run.runAgent(ctx, Assignment{Dir: dir, Role: designerRole, Provider: claude, Effort: "high", Prompt: prompt, Schema: designSchema}, &design)
 	if err != nil {
 		return err
 	}
@@ -156,7 +156,7 @@ func (run *Run) saveDesign(ctx context.Context, dir, base string, previous, desi
 		return err
 	}
 	fmt.Println("  Figma ·", design.URL)
-	return run.acknowledge(ctx, "designer", applied)
+	return run.acknowledge(ctx, designerRole, applied)
 }
 
 type Completion struct {

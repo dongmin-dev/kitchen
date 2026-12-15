@@ -17,7 +17,7 @@ import (
 type Task struct {
 	Repo        string   `json:"repo,omitempty"`
 	Paths       []string `json:"paths,omitempty"`
-	Agent       string   `json:"agent"`
+	Agent       Provider `json:"agent"`
 	Task        string   `json:"task"`
 	After       []int    `json:"after,omitempty"`
 	NeedsDesign bool     `json:"needs_design,omitempty"`
@@ -46,6 +46,8 @@ const (
 	codex  Provider = "codex"
 )
 
+const chefPicksProvider = "mixed"
+
 type Verdict string
 
 const (
@@ -58,11 +60,11 @@ const (
 )
 
 type Report struct {
-	Repo     string `json:"repo,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Evidence string `json:"evidence,omitempty"`
+	Repo     string  `json:"repo,omitempty"`
+	Name     string  `json:"name,omitempty"`
+	Evidence string  `json:"evidence,omitempty"`
 	Status   Verdict `json:"status"`
-	Detail   string `json:"detail"`
+	Detail   string  `json:"detail"`
 }
 
 func (report Report) label() string {
@@ -153,11 +155,11 @@ func (run *Run) setPlan(plan Plan) error {
 				return errors.New("missing design brief")
 			}
 		}
-		if (task.Agent != "claude" && task.Agent != "codex") || strings.TrimSpace(task.Task) == "" {
+		if (task.Agent != claude && task.Agent != codex) || strings.TrimSpace(task.Task) == "" {
 			return errors.New("invalid task")
 		}
-		if run.Config.Workers != "mixed" {
-			plan.Tasks[i].Agent = run.Config.Workers
+		if run.Config.Workers != chefPicksProvider {
+			plan.Tasks[i].Agent = Provider(run.Config.Workers)
 		}
 	}
 	if plan.Design != "" && !designConsumer {
@@ -173,12 +175,23 @@ func (run *Run) setPlan(plan Plan) error {
 	run.TaskCommits = make([]string, len(plan.Tasks))
 	return nil
 }
-func otherProvider(provider string) string {
-	if provider == "claude" {
-		return "codex"
+func (provider Provider) other() Provider {
+	if provider == claude {
+		return codex
 	}
-	return "claude"
+	return claude
 }
+
+type Assignment struct {
+	Dir      string
+	Role     string
+	Provider Provider
+	Effort   string
+	Prompt   string
+	Schema   string
+	Siblings map[string]string
+}
+
 func (run *Run) brief() string {
 	extra := ""
 	if design, err := run.readDesign(); err == nil {
@@ -186,16 +199,16 @@ func (run *Run) brief() string {
 	}
 	return extra + "Goal: " + run.Goal + "\nPlan: " + toJSON(run.Plan) + "\nOrchestrator clarifications: " + toJSON(run.Clarifications) + "\n"
 }
-func (run *Run) implement(ctx context.Context, dir, name, provider, assignment string, peers map[string]string) ([]string, error) {
-	prompt := run.brief() + assignment + `
+func (run *Run) implement(ctx context.Context, dir, role string, provider Provider, instructions string, siblings map[string]string) ([]string, error) {
+	prompt := run.brief() + instructions + `
 Implement the assignment now, including tests. Leave changes uncommitted in this worktree. Do not add secrets or build outputs. The controller stages non-ignored changes. Return PASS with a summary when ready, BLOCKED for missing prerequisites, ERROR for tool failure, or FAIL if incomplete.`
 	var report Report
-	applied, err := run.runAgentBesideSiblings(ctx, dir, name, provider, "high", prompt, reportSchema, &report, peers)
+	applied, err := run.runAgent(ctx, Assignment{Dir: dir, Role: role, Provider: provider, Effort: "high", Prompt: prompt, Schema: reportSchema, Siblings: siblings}, &report)
 	if err != nil {
 		return nil, err
 	}
 	if report.Status != verdictPass || strings.TrimSpace(report.Detail) == "" {
-		return nil, fmt.Errorf("%s: %s %s", name, report.Status, report.Detail)
+		return nil, fmt.Errorf("%s: %s %s", role, report.Status, report.Detail)
 	}
 	return applied, nil
 }

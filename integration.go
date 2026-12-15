@@ -39,7 +39,7 @@ func (run *Run) projectVerdict(answer Report) Report {
 }
 
 func (run *Run) checkIntegration(ctx context.Context) (result Report) {
-	defer func() { result.Name = "integration"; fmt.Printf("  ← %-16s %s\n", result.Name, result.Status) }()
+	defer func() { result.Name = integrationCheck; fmt.Printf("  ← %-16s %s\n", result.Name, result.Status) }()
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(run.Config.TimeoutMinutes)*time.Minute)
 	defer cancel()
 	fail := func(err error) Report { return Report{Status: verdictError, Detail: err.Error()} }
@@ -61,7 +61,8 @@ Verify cross-repository integration of these exact checkouts. The current direct
 Exercise the interfaces and end-to-end acceptance criteria across them. Inspect producers and consumers, run the applicable integration or contract tests, and verify compatibility of the combined changes. For independent changes demonstrate that there is no shared contract. Cite concrete commands, paths, results and any limits. Missing prerequisites are BLOCKED. On FAIL set repo to the exact changed repository responsible for the repair and include repository-relative paths. Use no other checkout. Keep generated files in ignored paths or temporary directories. Evidence directory: %s
 `, toJSON(heads), evidence) + verdictRules
 	var answer Report
-	if err = run.runAgent(ctx, group, fmt.Sprintf("r%d-integration", run.Round), "codex", "high", prompt, run.projectReportSchema(), &answer); err != nil {
+	role := fmt.Sprintf("r%d-integration", run.Round)
+	if _, err = run.runAgent(ctx, Assignment{Dir: group, Role: role, Provider: codex, Effort: "high", Prompt: prompt, Schema: run.projectReportSchema()}, &answer); err != nil {
 		return fail(err)
 	}
 	if err = run.verifySiblings(ctx, group, "", heads); err != nil {

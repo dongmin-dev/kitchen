@@ -28,7 +28,7 @@ type Panel struct {
 	PendingResult string `json:"Pending"`
 	BaseRevision  string `json:"Revision"`
 	Role          string
-	Provider      string
+	Provider      Provider
 	AgentName     string `json:"Name"`
 	Workspace     string
 	PaneID        string `json:"Pane"`
@@ -65,7 +65,7 @@ type PaneID struct {
 }
 type HerdrAgent struct {
 	TerminalID       string                              `json:"terminal_id"`
-	Provider         string                              `json:"agent"`
+	Provider         Provider                            `json:"agent"`
 	InteractiveReady bool                                `json:"interactive_ready"`
 	LaunchPending    bool                                `json:"launch_pending"`
 	StateChangeSeq   uint64                              `json:"state_change_seq"`
@@ -74,7 +74,7 @@ type HerdrAgent struct {
 	Dir              string                              `json:"cwd"`
 	Name             string                              `json:"name"`
 	PaneID           string                              `json:"pane_id"`
-	Status           AgentStatus                              `json:"agent_status"`
+	Status           AgentStatus                         `json:"agent_status"`
 }
 type HerdrResponse struct {
 	Result struct {
@@ -113,13 +113,13 @@ func (run *Run) openPanel(ctx context.Context, dir string, panel *Panel) error {
 	layout := &run.layout
 	layout.mutex.Lock()
 	defer layout.mutex.Unlock()
-	label := panel.Role + " · " + panel.Provider
+	label := fmt.Sprintf("%s · %s", panel.Role, panel.Provider)
 	if len(run.Repositories) > 0 && filepath.Dir(dir) != run.path("trees") {
-		label = panel.Role + " · " + filepath.Base(dir) + " · " + panel.Provider
+		label = fmt.Sprintf("%s · %s · %s", panel.Role, filepath.Base(dir), panel.Provider)
 	}
 	group := "Integration"
 	switch {
-	case panel.Role == "designer":
+	case panel.Role == designerRole:
 		group = "Design"
 	case isWorker(panel.Role):
 		group = "Workers"
@@ -176,7 +176,7 @@ func (panel *Panel) confirmIdentity(agent HerdrAgent) error {
 		return fmt.Errorf("Herdr agent identity changed for %s", panel.AgentName)
 	}
 	panel.TerminalID = agent.TerminalID
-	if session := agent.Session; panel.Provider == "codex" && session.Agent == "codex" && session.Kind == "id" && session.Value != "" {
+	if session := agent.Session; panel.Provider == codex && session.Agent == string(codex) && session.Kind == "id" && session.Value != "" {
 		if panel.CodexThreadID != "" && panel.CodexThreadID != session.Value {
 			return fmt.Errorf("Codex session changed for %s", panel.AgentName)
 		}
@@ -252,11 +252,11 @@ func (panel *Panel) setState(state PanelState) error {
 	return saveJSON(panel.path, panel)
 }
 
-func (run *Run) agentFlags(provider, effort string) ([]string, error) {
+func (run *Run) agentFlags(provider Provider, effort string) ([]string, error) {
 	switch provider {
-	case "claude":
+	case claude:
 		return []string{"--dangerously-skip-permissions", "--model", run.Config.ClaudeModel, "--effort", effort}, nil
-	case "codex":
+	case codex:
 		return []string{"--dangerously-bypass-approvals-and-sandbox", "--model", run.Config.CodexModel, "-c", "model_reasoning_effort=" + effort}, nil
 	}
 	return nil, errors.New("invalid agent provider")
@@ -272,8 +272,8 @@ Result file: %s
 `, schema, result)
 }
 
-func (run *Run) claimPanel(ctx context.Context, dir, role, provider, key, stem string, session Panel) (panel Panel, reused bool, err error) {
-	if old, ok := run.reusablePanel(ctx, role, dir); ok && old.Provider == provider {
+func (run *Run) claimPanel(ctx context.Context, assignment Assignment, key, stem string, session Panel) (panel Panel, reused bool, err error) {
+	if old, ok := run.reusablePanel(ctx, assignment.Role, assignment.Dir); ok && old.Provider == assignment.Provider {
 		if session.AgentName != "" && (old.AgentName != session.AgentName || old.PaneID != session.PaneID) {
 			return panel, false, errors.New("original agent changed during decision")
 		}
@@ -282,15 +282,15 @@ func (run *Run) claimPanel(ctx context.Context, dir, role, provider, key, stem s
 	if session.AgentName != "" {
 		return panel, false, errors.New("original worker unavailable, refusing to replace an agent during a decision")
 	}
-	panel = Panel{Role: role, Provider: provider, AgentName: "k-" + role + "-" + key, Dir: dir, path: run.path("panel-" + stem + ".json")}
+	panel = Panel{Role: assignment.Role, Provider: assignment.Provider, AgentName: "k-" + assignment.Role + "-" + key, Dir: assignment.Dir, path: run.path("panel-" + stem + ".json")}
 	if len(panel.AgentName) > 32 {
 		panel.AgentName = "k-" + key
 	}
-	return panel, false, run.openPanel(ctx, dir, &panel)
+	return panel, false, run.openPanel(ctx, assignment.Dir, &panel)
 }
 
 func (panel *Panel) startAgent(ctx context.Context, flags []string) error {
-	args := append([]string{"agent", "start", panel.AgentName, "--kind", panel.Provider, "--pane", panel.PaneID, "--timeout", "60000", "--"}, flags...)
+	args := append([]string{"agent", "start", panel.AgentName, "--kind", string(panel.Provider), "--pane", panel.PaneID, "--timeout", "60000", "--"}, flags...)
 	for attempt := 0; ; attempt++ {
 		_, err := herdr(ctx, args...)
 		if err == nil {
@@ -310,7 +310,7 @@ func (panel *Panel) startAgent(ctx context.Context, flags []string) error {
 	}
 }
 
-func (panel *Panel) awaitHandoff(ctx context.Context, out any) error {
+func (panel *Panel) awaitHandoff(ctx context.Context, handoff any) error {
 	var idleSince time.Time
 	for {
 		status, err := panel.agentStatus(ctx)
@@ -328,7 +328,7 @@ func (panel *Panel) awaitHandoff(ctx context.Context, out any) error {
 		} else {
 			data, err := os.ReadFile(panel.PendingResult)
 			if err == nil {
-				if err = decodeStrict(data, out); err != nil {
+				if err = decodeStrict(data, handoff); err != nil {
 					return fmt.Errorf("invalid handoff %s: %w", panel.PendingResult, err)
 				}
 				return nil
@@ -348,10 +348,10 @@ func (panel *Panel) awaitHandoff(ctx context.Context, out any) error {
 	}
 }
 
-func (run *Run) agentTurn(ctx context.Context, dir, name, provider, effort, prompt, schema string, out any, session *Panel) (err error) {
+func (run *Run) agentTurn(ctx context.Context, assignment Assignment, handoff any, session *Panel) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(run.Config.TimeoutMinutes)*time.Minute)
 	defer cancel()
-	flags, err := run.agentFlags(provider, effort)
+	flags, err := run.agentFlags(assignment.Provider, assignment.Effort)
 	if err != nil {
 		return err
 	}
@@ -360,13 +360,13 @@ func (run *Run) agentTurn(ctx context.Context, dir, name, provider, effort, prom
 		return err
 	}
 	key := hex.EncodeToString(random[:])
-	stem := fmt.Sprintf("%d-%s-%s", time.Now().UnixNano(), name, key)
+	stem := fmt.Sprintf("%d-%s-%s", time.Now().UnixNano(), assignment.Role, key)
 	task := run.path(stem + ".md")
 	result := run.path(stem + ".json")
-	if err = os.WriteFile(task, []byte(agentRules+prompt+handoffInstructions(schema, result)), 0600); err != nil {
+	if err = os.WriteFile(task, []byte(agentRules+assignment.Prompt+handoffInstructions(assignment.Schema, result)), 0600); err != nil {
 		return err
 	}
-	panel, reused, err := run.claimPanel(ctx, dir, name, provider, key, stem, *session)
+	panel, reused, err := run.claimPanel(ctx, assignment, key, stem, *session)
 	if err != nil {
 		return err
 	}
@@ -375,7 +375,7 @@ func (run *Run) agentTurn(ctx context.Context, dir, name, provider, effort, prom
 	if err = panel.setState(panelStarting); err != nil {
 		return err
 	}
-	fmt.Printf("  → %-18s %s · %s · %s\n", name, provider, panel.PaneID, panel.AgentName)
+	fmt.Printf("  → %-18s %s · %s · %s\n", assignment.Role, assignment.Provider, panel.PaneID, panel.AgentName)
 	submitted := false
 	defer func() {
 		if err != nil {
@@ -383,7 +383,7 @@ func (run *Run) agentTurn(ctx context.Context, dir, name, provider, effort, prom
 				panel.interrupt()
 			}
 			_ = panel.setState(panelStopped)
-			err = fmt.Errorf("%s in %s (%s): %w", name, panel.PaneID, panel.AgentName, err)
+			err = fmt.Errorf("%s in %s (%s): %w", assignment.Role, panel.PaneID, panel.AgentName, err)
 		}
 	}()
 	if !reused {
@@ -397,8 +397,8 @@ func (run *Run) agentTurn(ctx context.Context, dir, name, provider, effort, prom
 	}
 	panel.PendingResult = result
 	panel.Recheck = run.Phase == phaseConfirmingDecisions
-	if isWorker(name) {
-		if panel.BaseRevision, err = git(ctx, dir, "rev-parse", "HEAD"); err != nil {
+	if isWorker(assignment.Role) {
+		if panel.BaseRevision, err = git(ctx, assignment.Dir, "rev-parse", "HEAD"); err != nil {
 			return err
 		}
 	}
@@ -406,18 +406,18 @@ func (run *Run) agentTurn(ctx context.Context, dir, name, provider, effort, prom
 		return err
 	}
 	submitted = true
-	if err = panel.deliver(ctx, ready, assignmentPrompt(name, task)); err != nil {
+	if err = panel.deliver(ctx, ready, assignmentPrompt(assignment.Role, task)); err != nil {
 		return err
 	}
 	if err = panel.setState(panelSent); err != nil {
 		return err
 	}
-	if err = panel.awaitHandoff(ctx, out); err != nil {
+	if err = panel.awaitHandoff(ctx, handoff); err != nil {
 		return err
 	}
 	panel.PendingResult = ""
 	*session = panel
-	if status, _ := handoffResult(out); status == "ASK" && strings.Contains(schema, `"ASK"`) {
+	if verdict, _ := handoffResult(handoff); verdict == verdictAsk && strings.Contains(assignment.Schema, `"ASK"`) {
 		return panel.setState(panelWaitingForChef)
 	}
 	return panel.setState(panelFinished)

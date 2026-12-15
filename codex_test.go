@@ -62,7 +62,8 @@ func TestCodexCleanup(t *testing.T) {
 			must(t, err)
 			for i := 0; i < 2; i++ {
 				var report Report
-				must(t, run.runAgent(t.Context(), dir, "worker-2", "codex", "high", "Implement only task 2: write b", reportSchema, &report))
+				_, err = run.runAgent(t.Context(), Assignment{Dir: dir, Role: "worker-2", Provider: codex, Effort: "high", Prompt: "Implement only task 2: write b", Schema: reportSchema}, &report)
+				must(t, err)
 			}
 			panels := openPanels(run)
 			if len(panels) != 1 {

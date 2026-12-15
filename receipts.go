@@ -59,11 +59,11 @@ func (run *Run) confirmSharedDecisions(ctx context.Context) error {
 		if err = run.enterPhase(phaseConfirmingDecisions); err != nil {
 			return err
 		}
-		if waiting["designer"] && run.Plan.Design != "" {
+		if waiting[designerRole] && run.Plan.Design != "" {
 			if err = run.requestDesign(ctx, true); err != nil {
 				return err
 			}
-			delete(waiting, "designer")
+			delete(waiting, designerRole)
 		}
 		for i, task := range run.Plan.Tasks {
 			role := workerRole(i)

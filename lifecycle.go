@@ -44,7 +44,7 @@ func (run *Run) closePanel(ctx context.Context, panel *Panel, discard bool) erro
 	if run.layout.splittablePane == panel.PaneID {
 		run.layout.splittablePane = ""
 	}
-	panel.DeletePending = panel.Provider == "codex" && codexRolePattern.MatchString(panel.Role) && (err == nil || panel.State == panelFinished)
+	panel.DeletePending = panel.Provider == codex && codexRolePattern.MatchString(panel.Role) && (err == nil || panel.State == panelFinished)
 	panel.State = panelClosed
 	return saveJSON(panel.path, panel)
 }
@@ -83,7 +83,7 @@ func (run *Run) trimWorkers(ctx context.Context, final bool) {
 			continue
 		}
 		if !final {
-			if panel.Role == "designer" {
+			if panel.Role == designerRole {
 				continue
 			}
 			if isWorker(panel.Role) {
@@ -218,7 +218,7 @@ func (run *Run) settlePendingHandoffs(ctx context.Context, retry bool) error {
 					}
 				}
 			}
-		} else if panel.Role == "designer" && run.designTarget().Candidate == "" {
+		} else if panel.Role == designerRole && run.designTarget().Candidate == "" {
 			var design Design
 			if err := decodeStrict(data, &design); err != nil {
 				if run.Plan.designOnly() {

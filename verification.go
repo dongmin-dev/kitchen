@@ -233,7 +233,11 @@ func (target Target) prepareSimulator(ctx context.Context, dir string) (string, 
 		}
 		role += " The current Expo simulator app is installed from " + app + ". Launch by bundle ID from its Info.plist. Do not rebuild."
 	} else {
-		role += " Build and install this app for that UDID."
+		if target.Config.BuildHost != "" {
+			role += " Use kitchen-build --out to return a generic simulator .app from the builder. The local UDID does not exist on the builder. Install here with xcrun simctl install."
+		} else {
+			role += " Build and install this app for that UDID."
+		}
 	}
 	return role, cleanup, nil
 }

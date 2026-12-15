@@ -23,7 +23,7 @@ jobs:
           test -z "$(gofmt -l *.go)"
           go vet ./...
           command -v shellcheck || brew install shellcheck
-          shellcheck -S warning builder.sh testdata/*.sh
+          shellcheck -S warning builder.sh expo.sh testdata/*.sh
       - name: Run controller tests with the race detector
         run: go test -race -count=1 -timeout 10m ./...
       - name: Check interactive single and multi-repository sessions with simulated agents

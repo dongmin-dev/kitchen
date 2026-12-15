@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -44,12 +46,48 @@ func buildShell(host, script string) []string {
 	}
 	return remoteShell(host, "build", script)
 }
-func buildAndUnpack(ctx context.Context, dir, host string, args []string, out, dest string, log io.Writer) error {
-	if len(args) == 0 || !validHost(host) || !filepath.IsLocal(out) || strings.HasPrefix(out, "-") || out == "." || filepath.Clean(out) != out {
+
+type buildJob struct {
+	dir, host      string
+	args           []string
+	workspace      *buildWorkspace
+	out, dest      string
+	stdout, stderr io.Writer
+}
+
+func (job buildJob) run(ctx context.Context) error {
+	if len(job.args) == 0 || !validHost(job.host) || (job.out != "" && (!filepath.IsLocal(job.out) || strings.HasPrefix(job.out, "-") || job.out == "." || filepath.Clean(job.out) != job.out || job.dest == "")) {
 		return errors.New("provide a build command and a relative artifact path")
 	}
+	if err := os.MkdirAll(stateDir(), 0700); err != nil {
+		return err
+	}
+	lock, err := acquireLock(ctx, "builder-"+job.host)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	setup := "tar -xf -\ngit init -q >&2\ngit add -f -A >&2\n"
+	source := newProcess(ctx, job.dir, "git", "archive", "--format=tar", "HEAD")
+	if job.workspace != nil {
+		temp, err := os.MkdirTemp(stateDir(), "snapshot-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(temp)
+		setup, err = job.workspace.pack(ctx, temp)
+		if err != nil {
+			return err
+		}
+		source = newProcess(ctx, temp, "tar", "-cf", "-", ".")
+		source.Env = append(source.Env, "COPYFILE_DISABLE=1")
+	}
+	// Both processes run concurrently and the caller can supply one
+	// non-thread-safe writer for stdout and stderr.
+	var sourceErrors bytes.Buffer
+	source.Stderr = &sourceErrors
 	var words []string
-	for _, arg := range args {
+	for _, arg := range job.args {
 		words = append(words, shellQuote(arg))
 	}
 	script := `set -eu
@@ -77,69 +115,73 @@ if [ -n "${KITCHEN_SSD:-}" ]; then
  mkdir -p "$CFFIXED_USER_HOME"
 fi
 cd "$stage"
-tar -xf -
-git init -q >&2
-git add -f -A >&2
-(` + strings.Join(words, " ") + `) </dev/null >&2
-test -e ` + shellQuote(out) + `
-COPYFILE_DISABLE=1 tar -cf - ` + shellQuote(out)
-	source := newProcess(ctx, dir, "git", "archive", "--format=tar", "HEAD")
-	source.Stderr = log
-	run := newProcess(ctx, dir, buildShell(host, script)...)
-	run.Stderr = log
+` + setup + "(" + strings.Join(words, " ") + ") </dev/null"
+	if job.out != "" {
+		script += " >&2\ntest -e " + shellQuote(job.out) + "\nCOPYFILE_DISABLE=1 tar -cf - " + shellQuote(job.out)
+	}
+	run := newProcess(ctx, job.dir, buildShell(job.host, script)...)
+	run.Stdout, run.Stderr = job.stdout, job.stderr
 	input, err := source.StdoutPipe()
 	if err != nil {
 		return err
 	}
 	defer input.Close()
 	run.Stdin = input
-	archive, err := os.CreateTemp(stateDir(), "artifact-*.tar")
-	if err != nil {
-		return err
+	var archive *os.File
+	if job.out != "" {
+		archive, err = os.CreateTemp(stateDir(), "artifact-*.tar")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(archive.Name())
+		defer archive.Close()
+		run.Stdout = archive
 	}
-	defer os.Remove(archive.Name())
-	defer archive.Close()
-	run.Stdout = archive
 	if err = source.Start(); err != nil {
 		return err
 	}
 	runErr := run.Run()
 	input.Close()
-	if err = errors.Join(runErr, source.Wait()); err != nil {
-		return fmt.Errorf("build failed: %w", err)
+	err = errors.Join(runErr, source.Wait())
+	if job.stderr != nil && sourceErrors.Len() != 0 {
+		_, _ = job.stderr.Write(sourceErrors.Bytes())
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("build on %s failed: %w", buildHostLabel(job.host), err)
+	}
+	if archive == nil {
+		return nil
 	}
 	if _, err = archive.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	unpack := newProcess(ctx, dest, "tar", "-xf", "-")
+	unpack := newProcess(ctx, job.dest, "tar", "-xf", "-")
 	unpack.Stdin = archive
-	unpack.Stderr = log
-	return unpack.Run()
-}
-
-func buildArtifact(ctx context.Context, dir, host string, args []string, out, dest string, log io.Writer) error {
-	if err := os.MkdirAll(stateDir(), 0700); err != nil {
+	unpack.Stderr = job.stderr
+	if err = unpack.Run(); err != nil {
 		return err
 	}
-	lock, err := acquireLock(ctx, "builder-"+host)
+	resolved, err := filepath.EvalSymlinks(filepath.Join(job.dest, job.out))
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err = buildAndUnpack(ctx, dir, host, args, out, dest, log); err != nil {
-		return err
-	}
-	path := filepath.Join(dest, out)
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	real, err := filepath.EvalSymlinks(dest)
+	real, err := filepath.EvalSymlinks(job.dest)
 	if err != nil || !within(real, resolved) {
 		return errors.New("invalid returned build path")
 	}
 	return nil
 }
+
+func buildHostLabel(host string) string {
+	if host == "" {
+		return "this machine"
+	}
+	return host
+}
+
 func buildCLI(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("build", flag.ContinueOnError)
 	initial, err := defaultBuildHost()
@@ -147,7 +189,8 @@ func buildCLI(ctx context.Context, args []string) error {
 		return err
 	}
 	host := flags.String("host", initial, "SSH builder (empty for this machine)")
-	out := flags.String("out", "", "relative output path in the built repository")
+	out := flags.String("out", "", "relative artifact to return, omit to stream output")
+	working := flags.Bool("worktree", false, "include edits and non-ignored new files in this repository")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -155,28 +198,43 @@ func buildCLI(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	head, err := git(ctx, dir, "rev-parse", "HEAD")
-	if err != nil {
-		return err
+	job := buildJob{dir: dir, host: *host, args: flags.Args(), out: *out, stdout: os.Stdout, stderr: os.Stderr}
+	if *working {
+		if !filepath.IsAbs(stateDir()) || within(dir, stateDir()) {
+			return errors.New("use an absolute KITCHEN_STATE_DIR outside the worktree")
+		}
+		job.workspace = &buildWorkspace{root: dir, cwd: ".", repos: []string{""}}
+	} else {
+		head, err := git(ctx, dir, "rev-parse", "HEAD")
+		if err != nil {
+			return err
+		}
+		if err = requirePristine(ctx, dir, head); err != nil {
+			return errors.New("kitchen build uses committed HEAD, commit tracked changes first or use --worktree")
+		}
 	}
-	if err = requirePristine(ctx, dir, head); err != nil {
-		return errors.New("kitchen build uses committed HEAD, commit tracked changes first")
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
+	defer cancel()
+	return job.execute(ctx, filepath.Join(stateDir(), "artifacts"))
+}
+
+func (job buildJob) execute(ctx context.Context, base string) error {
+	if job.out == "" {
+		return job.run(ctx)
 	}
-	base := filepath.Join(stateDir(), "artifacts")
-	if err = os.MkdirAll(base, 0700); err != nil {
+	if err := os.MkdirAll(base, 0700); err != nil {
 		return err
 	}
 	dest, err := os.MkdirTemp(base, "build-")
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
-	defer cancel()
-	if err = buildArtifact(ctx, dir, *host, flags.Args(), *out, dest, os.Stderr); err != nil {
+	job.dest = dest
+	if err = job.run(ctx); err != nil {
 		os.RemoveAll(dest)
 		return err
 	}
-	fmt.Println(filepath.Join(dest, *out))
+	fmt.Fprintln(job.stdout, filepath.Join(dest, job.out))
 	return nil
 }
 
@@ -189,153 +247,47 @@ func isExpo(dir string) bool {
 	return json.Unmarshal(data, &manifest) == nil && (manifest.Dependencies["expo"] != "" || manifest.DevDependencies["expo"] != "")
 }
 
-const expoBuildScript = `set -eu
-export CI=1
-derived="${KITCHEN_DERIVED:-$HOME/Library/Caches/Kitchen/DerivedData}/$1"
-products="${KITCHEN_ARTIFACTS:-$PWD/.products}"
-mkdir -p "$derived"
-npm ci --no-audit --no-fund --prefer-offline
-if [ ! -d ios ]; then
- ./node_modules/.bin/expo prebuild --platform ios --no-install
-fi
-(cd ios && pod install)
-set -- ios/*.xcworkspace
-[ "$#" -eq 1 ] && [ -d "$1" ] || { echo "Expected a single Xcode workspace"; exit 1; }
-scheme=$(basename "$1" .xcworkspace)
-workspace=$1
-set --
-if [ -n "${KITCHEN_SWIFTPM:-}" ]; then
- set -- -clonedSourcePackagesDirPath "$KITCHEN_SWIFTPM/${derived##*/}" -packageCachePath "$KITCHEN_SWIFTPM/cache"
-fi
-xcodebuild "$@" -workspace "$workspace" -scheme "$scheme" -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$derived" "BUILD_DIR=$products" CODE_SIGNING_ALLOWED=NO -quiet
-set -- "$products"/Release-iphonesimulator/*.app
-[ "$#" -eq 1 ] && [ -d "$1" ] || { echo "Expected a single simulator product"; exit 1; }
-mv "$1" Kitchen.app`
-
 const toolchainProbe = "set -e; xcodebuild -version; uname -m; node --version; npm --version; pod --version"
 
-type ExpoBuild struct {
-	Target
-	checkout string
-	output   *os.File
-}
+//go:embed expo.sh
+var expoBuildScript string
 
 func (target Target) expoSimulatorApp(ctx context.Context, dir string) (string, error) {
+	if _, err := os.Stat(filepath.Join(dir, "package-lock.json")); err != nil {
+		return "", errors.New("Expo automatic builds require package-lock.json")
+	}
 	output, err := os.CreateTemp(target.dir, "expo-*.log")
 	if err != nil {
 		return "", err
 	}
 	defer output.Close()
-	app, err := ExpoBuild{target, dir, output}.simulatorApp(ctx)
-	if err != nil {
-		return "", fmt.Errorf("Expo simulator build: %w (see %s)", err, output.Name())
-	}
-	return app, nil
-}
-
-func (build ExpoBuild) simulatorApp(ctx context.Context) (string, error) {
-	if _, err := os.Stat(filepath.Join(build.checkout, "package-lock.json")); err != nil {
-		return "", errors.New("Expo automatic builds require package-lock.json")
-	}
-	if err := build.logged(ctx, "npm", "ci", "--no-audit", "--no-fund", "--prefer-offline"); err != nil {
-		return "", err
-	}
-	fingerprint, err := build.nativeFingerprint(ctx)
+	host := target.Config.BuildHost
+	fmt.Println("  Expo ·", buildHostLabel(host), "·", output.Name())
+	fmt.Fprintln(output, "Kitchen build host:", buildHostLabel(host))
+	dest, err := os.MkdirTemp(target.dir, "repacked-")
 	if err != nil {
 		return "", err
 	}
-	toolchain, err := build.toolchain(ctx)
-	if err != nil {
-		return "", err
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(toJSON([]string{target.Dir, host, expoBuildScript}))))
+	args := []string{"sh", "-c", expoBuildScript, "expo", key}
+	app := filepath.Join(dest, "Kitchen.app")
+	start := time.Now()
+	job := buildJob{dir: dir, host: host, args: args, out: "Kitchen.app", dest: dest, stderr: output}
+	if target.Name != "" {
+		var ws buildWorkspace
+		ws, err = target.buildWorkspace(ctx, dir)
+		job.workspace = &ws
 	}
-	nativeApp, err := build.nativeApp(ctx, fingerprint, toolchain)
-	if err != nil {
-		return "", err
-	}
-	return build.repackWithCurrentBundle(ctx, nativeApp)
-}
-
-func (build ExpoBuild) logged(ctx context.Context, args ...string) error {
-	cmd := newProcess(ctx, build.checkout, args...)
-	cmd.Stdout = build.output
-	cmd.Stderr = build.output
-	cmd.Env = append(cmd.Env, "CI=1")
-	return cmd.Run()
-}
-
-func (build ExpoBuild) nativeFingerprint(ctx context.Context) (string, error) {
-	output, err := runCommand(ctx, build.checkout, "npx", "--yes", "@expo/fingerprint@0.22.0", "fingerprint:generate", "--platform", "ios")
-	if err != nil {
-		return "", err
-	}
-	var fingerprint struct {
-		Hash    string
-		Sources []json.RawMessage
-	}
-	if json.Unmarshal([]byte(output), &fingerprint) != nil || fingerprint.Hash == "" || len(fingerprint.Sources) == 0 {
-		return "", errors.New("empty or invalid Expo fingerprint, refusing to reuse native binaries")
-	}
-	return fingerprint.Hash, nil
-}
-
-func (build ExpoBuild) toolchain(ctx context.Context) (string, error) {
-	var versions strings.Builder
-	probe := newProcess(ctx, build.checkout, buildShell(build.Config.BuildHost, toolchainProbe)...)
-	probe.Stdout = &versions
-	probe.Stderr = build.output
-	err := probe.Run()
-	return versions.String(), err
-}
-
-func cacheKey(parts ...string) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(toJSON(parts))))
-}
-
-func (build ExpoBuild) nativeApp(ctx context.Context, fingerprint, toolchain string) (string, error) {
-	key := cacheKey(build.Dir, build.Config.BuildHost, fingerprint, toolchain, expoBuildScript)
-	cache := filepath.Join(stateDir(), "cache", "expo")
-	if err := os.MkdirAll(cache, 0700); err != nil {
-		return "", err
-	}
-	cached := filepath.Join(cache, key)
-	cachedApp := filepath.Join(cached, "Kitchen.app")
-	_, err := os.Stat(filepath.Join(cachedApp, "Info.plist"))
 	if err == nil {
-		fmt.Println("  Expo · native cache hit", key[:12])
-		return cachedApp, nil
+		err = job.run(ctx)
 	}
-	if !os.IsNotExist(err) {
-		return "", err
-	}
-	fmt.Println("  Expo · native build", key[:12])
-	staging, err := os.MkdirTemp(cache, "native-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(staging)
-	derivedData := cacheKey(build.Dir, build.Config.BuildHost, toolchain)
-	if err = buildArtifact(ctx, build.checkout, build.Config.BuildHost, []string{"sh", "-c", expoBuildScript, "native", derivedData}, "Kitchen.app", staging, build.output); err != nil {
-		return "", err
-	}
-	if _, err = os.Stat(filepath.Join(staging, "Kitchen.app", "Info.plist")); err != nil {
-		return "", err
-	}
-	return cachedApp, os.Rename(staging, cached)
-}
-
-func (build ExpoBuild) repackWithCurrentBundle(ctx context.Context, nativeApp string) (string, error) {
-	repacked, err := os.MkdirTemp(build.dir, "repacked-")
-	if err != nil {
-		return "", err
-	}
-	app := filepath.Join(repacked, "Kitchen.app")
-	err = build.logged(ctx, "npx", "--yes", "@expo/repack-app@0.10.4", "--platform", "ios", "--source-app", nativeApp, "--js-bundle-only", "--embed-bundle-assets", "-o", app, "-w", filepath.Join(repacked, "stage"), ".")
 	if err == nil {
 		_, err = os.Stat(filepath.Join(app, "Info.plist"))
 	}
+	target.recordBuild(start, "expo-ios", target.Name, err)
 	if err != nil {
-		os.RemoveAll(repacked)
-		return "", err
+		os.RemoveAll(dest)
+		return "", fmt.Errorf("Expo simulator build on %s: %w (see %s)", buildHostLabel(host), err, output.Name())
 	}
 	return app, nil
 }

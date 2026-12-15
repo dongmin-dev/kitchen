@@ -115,7 +115,7 @@ Then tell Chef what you want, for example:
 | `kitchen stop <id>` | Cancel a run and keep its work |
 | `kitchen resume --detach <id>` | Continue a stopped or blocked run |
 | `kitchen clean <id>` | Remove finished worktrees and panes and retry pending Codex deletions |
-| `kitchen build --out <path> -- <command>` | Build the committed `HEAD`, here or on an SSH builder |
+| `kitchen build [--worktree] [--out <path>] -- <command>` | Run a build on the selected host and optionally retrieve an artifact |
 | `kitchen doctor` | Check tools, logins and the optional builder |
 
 Chef runs most of these for you. Ask it about progress and it will check.
@@ -127,14 +127,14 @@ Options go before the goal: `kitchen --local --test 'npm ci && npm test' "fix th
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--local` | off | Work from `HEAD` and never publish |
-| `--test <command>` | none | A shell command that must exit 0 in each changed repository |
+| `--test <command>` | none | A shell command that must exit 0 on the selected build host for each changed repository |
 | `--ui <list>` | planned by Chef | Extra required UI checks: `web`, `ios`, `macos` |
 | `--figma` | off | Require a Figma design and compare any implemented UI |
 | `--workers <policy>` | `mixed` | `mixed` keeps the provider Chef picks for each task. `claude` or `codex` uses one for all |
 | `--jobs <n>` | `4` | Workers or checks running at once, 1 to 8 |
 | `--fixes <n>` | `3` | Automatic fix rounds, 0 to 10 |
 | `--minutes <n>` | `45` | Time limit for one agent turn, test or question |
-| `--build-host <host>` | `~/.kitchen/build-host` | SSH builder for Expo iOS builds |
+| `--build-host <host>` | `~/.kitchen/build-host` | SSH host for builds, dependency installs and test commands |
 | `--chef-model`, `--claude-model`, `--codex-model` | see above | Also `KITCHEN_CHEF`, `KITCHEN_CLAUDE`, `KITCHEN_CODEX` |
 
 Run records, logs and screenshots are kept in `~/.kitchen/<run-id>/`. Set `KITCHEN_STATE_DIR` to move them.
@@ -169,7 +169,7 @@ Start Kitchen in the folder that holds the repositories, for example `example/` 
 
 - Chef decides which platforms a request touches. Every UI check must produce a screenshot to pass.
 - For iOS, Kitchen creates a simulator for the run and deletes it afterwards. The device is an iPhone 17 unless you set `KITCHEN_SIM_DEVICE`.
-- For Expo apps, Kitchen builds the native app once per fingerprint and repacks the JavaScript for each commit. The project needs npm and a committed `package-lock.json` at its root.
+- For Expo apps, Kitchen runs `npm ci`, fingerprinting, native compilation and JavaScript repacking on the selected build host. It caches the native app there by project, toolchain and fingerprint, then returns a freshly bundled `.app` for the local simulator. Commit `package-lock.json` at the project root. The builder needs Xcode, Node.js, npm and CocoaPods.
 - Chef brings in the Designer for new interfaces and visual redesigns unless you tell it not to. Give Chef a link to edit an existing file or ask for a new one.
 - For design work alone, run `kitchen` as usual and ask Chef to edit only Figma. Include the file link and the frames to change. The Designer checks the rendered frames and returns a link, frame IDs and a summary in `kitchen status <id>`. No code worker, build, branch or pull request is needed. Omit `--ui` and `--test` for these runs.
 
@@ -195,16 +195,25 @@ Start Kitchen in the folder that holds the repositories, for example `example/` 
 
 <br>
 
-Agents and simulators always run on your machine. Expo iOS builds and `kitchen build` can run on another Mac that you reach over SSH without a password. Nothing has to be installed there except the project's toolchain.
+Choose a trusted Mac with non-interactive SSH access, a verified host key, Git and the project's toolchain. Kitchen runs builds and test commands there. Editing, Git operations, simulator and browser control, screenshots and handoffs stay on your Mac. The builder does not need Kitchen.
 
 ```sh
 mkdir -p ~/.kitchen
 echo mac-mini > ~/.kitchen/build-host
 kitchen doctor
-kitchen build --out dist -- sh -c 'npm ci && npm run build'
+kitchen build --out dist -- sh -ec 'npm ci && npm run build'
+kitchen build --worktree -- sh -ec 'npm ci && npm test'
 ```
 
-Only the committed `HEAD` is sent, and the path given with `--out` comes back under `~/.kitchen/artifacts/`.
+**Host selection.** `--build-host` for a session or `--host` for a standalone build takes precedence over `KITCHEN_BUILD_HOST`, then the `build-host` file in the state directory. A run keeps its selected host on resume. The `--local` option controls Git publication only. With a builder configured, connection errors and failed commands stop that build. Kitchen never retries it locally. With no builder configured or an explicitly empty override, builds run on this Mac.
+
+**Source and results.** A standalone `kitchen build` sends a Git archive of the committed `HEAD` and refuses tracked edits. Add `--worktree` to send the tip commit, current edits, deletions and non-ignored new files. Keep the state directory outside the checkout. Worktree builds use a temporary index and a shallow checkout without the original remote settings or hooks. Review untracked files for secrets before sending them. Tracked files are included even if a later ignore rule matches them.
+
+Every invocation starts in a fresh checkout. Combine setup, compilation and tests in a single shell command. Use relative paths and configure required tools, environment variables and services on the builder. Without `--out`, output streams to your terminal. With `--out`, logs go to stderr and stdout gives the returned file or directory under `~/.kitchen/artifacts/`.
+
+**Workers and checks.** Kitchen sends the current task checkout and its assigned sibling repositories. Inside an assigned agent shell, `kitchen build` uses these same checkouts and the run’s pinned host. Chef delegates development to the workers. Its own direct tool calls use the committed snapshot rules of standalone builds. The entire `--test` command runs there. Claude Code and Codex receive a per-run `kitchen-build` command for scripts and multi-step jobs. For example, a worker can fetch a web build with `kitchen-build --out dist -- sh -ec 'npm ci && npm run build'` and serve the returned directory locally. Task artifacts are removed with the task checkout.
+
+Kitchen routes common commands such as `xcodebuild`, `swift`, `npm`, `pio`, `make`, `go` and `cargo` through this launcher in agent shells. Local `xcrun simctl` commands still control the simulator. Agents retain full permissions. An arbitrary script, a tool outside the managed shell or a changed shell environment can bypass command routing. Use the launcher explicitly for custom commands. `kitchen status <id>` shows the host and build counts. The run's `builds.jsonl` records the host, scope, kind, timing and outcome of managed commands without command arguments or environment values.
 
 To keep builds and caches on an external drive, mount it at `/Volumes/SSD` on the builder and run this there once:
 
@@ -214,7 +223,7 @@ mkdir -p "$base"/{work,tmp,artifacts,derived-data,npm,cocoapods,swiftpm} ~/.kitc
 diskutil info -plist /Volumes/SSD | plutil -extract VolumeUUID raw -o - - > ~/.kitchen/build-volume
 ```
 
-Kitchen then refuses to build unless that exact volume is mounted and has 10 GiB free. A builder named `mac-mini` always requires this setup. `kitchen cache` shows the cache sizes, and `kitchen cache --clear derived-data` empties one.
+Kitchen then refuses to build unless that exact volume is mounted and has 10 GiB free. A builder named `mac-mini` always requires this setup. Optionally create `$base/tools/bin` for tools used only by Kitchen jobs. Kitchen prepends that directory to the builder's `PATH` and keeps Go and PlatformIO caches under `$base/tmp`. `kitchen cache` shows the cache sizes, and `kitchen cache --clear derived-data` empties one.
 
 </details>
 
@@ -238,6 +247,14 @@ herdr plugin pane open --plugin dongmin.kitchen --entrypoint board
 <br>
 
 Building requires Go 1.24 or later. The tests also use Python 3 for the Codex CLI fixture. They use throwaway repositories and stand-in CLIs, so they call no models and open no pull requests.
+
+With Kitchen already installed, run the following from this repository to build on your configured host.
+
+```sh
+kitchen build --worktree --out kitchen -- go build -trimpath -o kitchen .
+```
+
+For development on the builder itself, run these checks there. GitHub Actions runs its own independent checks on hosted macOS runners.
 
 ```sh
 go vet ./...

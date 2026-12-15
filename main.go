@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "2.3.1"
+const version = "2.4.0"
 const usage = `Kitchen · autonomous development
 
   kitchen [chef] [options] [goal]  open a persistent Claude Code Orchestrator
@@ -36,7 +36,7 @@ const usage = `Kitchen · autonomous development
   kitchen resume [--detach] [--extra-fixes N] [--retry-missing] id    resume an interrupted or blocked run
   kitchen stop id                 request cancellation, retain checkpoints
   kitchen clean [--discard] [--purge] id   retire panes, delete their Codex threads and remove worktrees
-  kitchen build [--host HOST] --out PATH -- COMMAND   build committed HEAD
+  kitchen build [--host HOST] [--worktree] [--out PATH] -- COMMAND   run a build on the selected host
   kitchen cache [--host HOST] [--clear NAME]  inspect or clear a remote SSD cache
   kitchen doctor [--build-host HOST]  check tools, authentication and optional SSH builder
 
@@ -197,6 +197,7 @@ func printStatus(id string) error {
 	} else {
 		fmt.Printf("branch: %s   fixes: %d/%d\n", run.resultBranch(), run.Round, run.Config.MaxFixes)
 	}
+	run.printBuilds()
 	fmt.Println("logs:", run.dir)
 	run.printRepositories()
 	printPanels(run)
@@ -348,7 +349,7 @@ func chefOptions(ctx context.Context, args []string) (Config, string, error) {
 	if err != nil {
 		return config, "", err
 	}
-	flags.StringVar(&config.BuildHost, "build-host", initial, "SSH builder for Expo iOS (empty for this machine)")
+	flags.StringVar(&config.BuildHost, "build-host", initial, "SSH host for all builds and test commands (empty for this machine)")
 	flags.BoolVar(&config.Local, "local", false, "start from current HEAD, never publish")
 	flags.IntVar(&config.MaxParallel, "jobs", 4, "max simultaneous workers or checks (1–8)")
 	flags.IntVar(&config.MaxFixes, "fixes", 3, "max automatic correction rounds (0–10)")
@@ -651,6 +652,7 @@ func chefCLI(ctx context.Context, args []string) error {
 }
 
 func cli(ctx context.Context, commandLine []string) error {
+	leaveChefBuildShell()
 	if len(commandLine) == 0 {
 		commandLine = []string{"chef"}
 	} else if strings.HasPrefix(commandLine[0], "-") && commandLine[0] != "-h" && commandLine[0] != "--help" && commandLine[0] != "--version" {
@@ -669,7 +671,12 @@ func cli(ctx context.Context, commandLine []string) error {
 	case name == "cache":
 		return cacheCLI(ctx, args)
 	case name == "build":
+		if id := os.Getenv("KITCHEN_BUILD_RUN"); id != "" {
+			return agentBuildCLI(ctx, append([]string{id, "kitchen-build"}, args...))
+		}
 		return buildCLI(ctx, args)
+	case name == "_build":
+		return agentBuildCLI(ctx, args)
 	case name == "doctor":
 		return doctorCLI(ctx, args...)
 	case name == "answer":

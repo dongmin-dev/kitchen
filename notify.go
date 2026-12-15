@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-func chefHooks(executable string) (string, error) {
+func chefHooks(executable, host string) (string, error) {
 	var key [16]byte
 	if _, err := rand.Read(key[:]); err != nil {
 		return "", err
@@ -23,10 +23,17 @@ func chefHooks(executable string) (string, error) {
 		return "", err
 	}
 	hook := map[string]any{"type": "command", "command": executable, "args": []string{"_watch"}, "timeout": 86400, "asyncRewake": true}
-	return toJSON(map[string]any{"hooks": map[string]any{
+	settings := map[string]any{"hooks": map[string]any{
 		"PostToolUse": []any{map[string]any{"matcher": "Bash", "hooks": []any{hook}}},
 		"Stop":        []any{map[string]any{"hooks": []any{hook}}},
-	}}), nil
+	}}
+	if host != "" {
+		if err := installBuildBin(chefBuildBin(), host, ""); err != nil {
+			return "", err
+		}
+		settings["env"] = buildEnvironment(chefBuildBin(), host, "")
+	}
+	return toJSON(settings), nil
 }
 
 func notifyPath() string {

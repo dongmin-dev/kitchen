@@ -52,6 +52,9 @@ func (run *Run) removeTreeGroup(ctx context.Context, group string, discard bool)
 	if group == "" || filepath.Dir(group) != run.path("trees") {
 		return errors.New("invalid checkout group")
 	}
+	if err := os.RemoveAll(run.artifacts(group)); err != nil {
+		return err
+	}
 	if run.Plan.designOnly() {
 		if group != run.designDir() {
 			return errors.New("unexpected Figma workspace")

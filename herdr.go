@@ -20,6 +20,7 @@ type Layout struct {
 	workspace, splittablePane, tabGroup string
 }
 type Panel struct {
+	BuildHost     string            `json:",omitempty"`
 	DeletePending bool              `json:",omitempty"`
 	Siblings      map[string]string `json:"Peers,omitempty"`
 	Decisions     []string          `json:",omitempty"`
@@ -299,7 +300,7 @@ func (run *Run) claimPanel(ctx context.Context, assignment Assignment, key, stem
 	if session.AgentName != "" {
 		return panel, false, errors.New("original worker unavailable, refusing to replace an agent during a decision")
 	}
-	panel = Panel{Role: assignment.Role, Provider: assignment.Provider, AgentName: "k-" + assignment.Role + "-" + key, Dir: assignment.Dir, path: run.path("panel-" + stem + ".json")}
+	panel = Panel{BuildHost: run.Config.BuildHost, Role: assignment.Role, Provider: assignment.Provider, AgentName: "k-" + assignment.Role + "-" + key, Dir: assignment.Dir, path: run.path("panel-" + stem + ".json")}
 	if len(panel.AgentName) > 32 {
 		panel.AgentName = "k-" + key
 	}
@@ -380,7 +381,7 @@ func (run *Run) agentTurn(ctx context.Context, assignment Assignment, handoff an
 	stem := fmt.Sprintf("%d-%s-%s", time.Now().UnixNano(), assignment.Role, key)
 	task := run.path(stem + ".md")
 	result := run.path(stem + ".json")
-	if err = os.WriteFile(task, []byte(agentRules+assignment.Prompt+handoffInstructions(assignment.Schema, result)), 0600); err != nil {
+	if err = os.WriteFile(task, []byte(agentRules+assignment.Prompt+run.buildInstructions()+handoffInstructions(assignment.Schema, result)), 0600); err != nil {
 		return err
 	}
 	panel, reused, err := run.claimPanel(ctx, assignment, key, stem, *session)
@@ -404,7 +405,7 @@ func (run *Run) agentTurn(ctx context.Context, assignment Assignment, handoff an
 		}
 	}()
 	if !reused {
-		if err = panel.startAgent(ctx, flags); err != nil {
+		if err = panel.startAgent(ctx, run.routeBuilds(assignment.Provider, flags)); err != nil {
 			return err
 		}
 	}
@@ -453,7 +454,7 @@ func (run *Run) reusablePanel(ctx context.Context, role, dir string) (Panel, boo
 	panels := openPanels(run)
 	for i := len(panels) - 1; i >= 0; i-- {
 		panel := panels[i]
-		if panel.PendingResult != "" || panel.Role != role || panel.Dir == "" || run.treeGroup(panel.Dir) == "" || (dir != "" && dir != panel.Dir) {
+		if panel.BuildHost != run.Config.BuildHost || panel.PendingResult != "" || panel.Role != role || panel.Dir == "" || run.treeGroup(panel.Dir) == "" || (dir != "" && dir != panel.Dir) {
 			continue
 		}
 		if status, err := panel.agentStatus(ctx); err == nil && status.awaitsInput() {

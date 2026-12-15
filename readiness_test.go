@@ -135,12 +135,15 @@ func TestBuildArchive(t *testing.T) {
 	run, err := dispatchTestRun(t, "--local")
 	must(t, err)
 	dest := t.TempDir()
-	must(t, buildArtifact(t.Context(), run.Dir, "", []string{"sh", "-c", "cp README \"$1\"", "sh", "a 'file"}, "a 'file", dest, os.Stderr))
+	job := buildJob{dir: run.Dir, args: []string{"sh", "-c", "cp README \"$1\"", "sh", "a 'file"}, out: "a 'file", dest: dest, stderr: os.Stderr}
+	must(t, job.run(t.Context()))
 	if read(t, filepath.Join(dest, "a 'file")) != "base" {
 		t.Fatal("not the committed version")
 	}
 	for _, bad := range []string{"../outside", "/tmp/test", "-T", "."} {
-		if buildArtifact(t.Context(), run.Dir, "", []string{"true"}, bad, dest, os.Stderr) == nil {
+		job.args = []string{"true"}
+		job.out = bad
+		if job.run(t.Context()) == nil {
 			t.Fatal(bad)
 		}
 	}
@@ -170,10 +173,18 @@ func TestTruncatedScreenshot(t *testing.T) {
 }
 
 func TestExpoNativeCache(t *testing.T) {
+	t.Run("local", func(t *testing.T) { testExpoCache(t, "") })
+	t.Run("ssh", func(t *testing.T) { testExpoCache(t, "fixture") })
+}
+func testExpoCache(t *testing.T, host string) {
 	fixture(t, "expo")
 	run, err := dispatchTestRun(t, "--local")
 	must(t, err)
-	run.Config.BuildHost = ""
+	run.Config.BuildHost = host
+	tools := os.Getenv("HOME")
+	if host != "" {
+		tools = fakeBuilder(t)
+	}
 	must(t, os.WriteFile("package-lock.json", []byte("{}"), 0600))
 	gitOutput(t, "add", "package-lock.json")
 	gitOutput(t, "commit", "-m", "lockfile")
@@ -183,8 +194,12 @@ test "$1" = ci
 mkdir -p node_modules/.bin
 printf '#!/bin/sh\nmkdir -p ios/Demo.xcworkspace\n' > node_modules/.bin/expo
 chmod +x node_modules/.bin/expo`,
-		"pod":  `if [ "$1" = --version ]; then echo 1; else test "$1" = install; fi`,
-		"node": `echo 'v24'`,
+		"pod": `if [ "$1" = --version ]; then echo 1; else test "$1" = install; fi`,
+		"node": `if [ "$1" = --version ]; then echo v24; exit; fi
+test "$1" = -e
+cat >/dev/null
+if [ "$FP" = empty ]; then exit 1; fi
+echo "$FP"`,
 		"xcodebuild": `if [ "$1" = -version ]; then echo "Xcode 27"; exit; fi
 test -d ios/Demo.xcworkspace
 while [ "$#" -gt 0 ]; do
@@ -212,7 +227,10 @@ echo "$FP" > "$app/Info.plist"`,
  *) exit 1;;
 esac`,
 	} {
-		must(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), tool), []byte("#!/bin/sh\nset -eu\n"+script+"\n"), 0700))
+		if host != "" {
+			must(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), tool), []byte("#!/bin/sh\necho local >> \"$TRACE.local\"; exit 89\n"), 0700))
+		}
+		must(t, os.WriteFile(filepath.Join(tools, tool), []byte("#!/bin/sh\nset -eu\n"+script+"\n"), 0700))
 	}
 	for i, fingerprint := range []string{"a", "a", "b"} {
 		t.Setenv("FP", fingerprint)
@@ -227,11 +245,26 @@ esac`,
 		}
 	}
 	t.Setenv("FP", "empty")
-	if _, err := run.target("").expoSimulatorApp(t.Context(), run.Dir); err == nil || !strings.Contains(err.Error(), "fingerprint") {
-		t.Fatal("invalid fingerprint accepted", err)
+	if _, err := run.target("").expoSimulatorApp(t.Context(), run.Dir); err == nil {
+		t.Fatal("invalid fingerprint accepted")
+	}
+	logs, err := filepath.Glob(run.path("expo-*.log"))
+	must(t, err)
+	var combined strings.Builder
+	for _, path := range logs {
+		combined.WriteString(read(t, path))
+	}
+	if strings.Count(combined.String(), "Expo native cache hit") != 1 || !strings.Contains(combined.String(), "invalid Expo fingerprint") {
+		t.Fatalf("missing cache or fingerprint evidence: %s", combined.String())
 	}
 	builds := strings.Fields(read(t, os.Getenv("TRACE")+".derived"))
-	if len(builds) != 2 || builds[0] != builds[1] || !strings.HasPrefix(builds[0], os.Getenv("HOME")+"/Library/Caches/Kitchen/") {
+	if _, err := os.Stat(os.Getenv("TRACE") + ".local"); !os.IsNotExist(err) {
+		t.Fatal("Expo step escaped SSH builder")
+	}
+	if host != "" && strings.Count(read(t, filepath.Join(tools, "calls")), "ssh") != 4 {
+		t.Fatal("expected one SSH command per app")
+	}
+	if len(builds) != 2 || builds[0] != builds[1] || !strings.HasPrefix(builds[0], tools+"/Library/Caches/Kitchen/") {
 		t.Fatal(builds)
 	}
 }

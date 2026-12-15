@@ -93,7 +93,7 @@ func TestChefWakeOnce(t *testing.T) {
 	run, err := dispatchTestRun(t, "--local")
 	must(t, err)
 	t.Setenv("KITCHEN_WATCH_KEY", "")
-	settings, err := chefHooks("/stub/kitchen")
+	settings, err := chefHooks("/stub/kitchen", "")
 	must(t, err)
 	if !strings.Contains(settings, "asyncRewake") || !strings.Contains(settings, "_watch") {
 		t.Fatal(settings)

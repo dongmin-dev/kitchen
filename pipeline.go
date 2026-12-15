@@ -171,10 +171,25 @@ func (target Target) runTestCommand(ctx context.Context, dir string) (log string
 		return "", err
 	}
 	defer file.Close()
-	cmd := newProcess(ctx, dir, "/bin/sh", "-c", target.Config.TestCommand)
-	cmd.Stdout = file
-	cmd.Stderr = file
-	return file.Name(), cmd.Run()
+	start := time.Now()
+	defer func() { target.recordBuild(start, "--test", target.Name, err) }()
+	args := []string{"/bin/sh", "-c", target.Config.TestCommand}
+	if target.Config.BuildHost == "" {
+		cmd := newProcess(ctx, dir, args...)
+		cmd.Stdout, cmd.Stderr = file, file
+		return file.Name(), cmd.Run()
+	}
+	ws, err := target.buildWorkspace(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintln(file, "Kitchen test host:", target.Config.BuildHost)
+	job := buildJob{dir: dir, host: target.Config.BuildHost, workspace: &ws, args: args, stdout: file, stderr: file}
+	err = job.run(ctx)
+	if err != nil {
+		fmt.Fprintln(file, err)
+	}
+	return file.Name(), err
 }
 
 func (target Target) askCheck(ctx context.Context, dir string, check Check, heads map[string]string) (report Report, accepted bool) {
@@ -185,15 +200,21 @@ func (target Target) askCheck(ctx context.Context, dir string, check Check, head
 		return
 	}
 	if check.name == testsCheck {
-		scratch, err := os.MkdirTemp(target.dir, "test-build-")
-		if err != nil {
-			report.Detail = err.Error()
-			return
-		}
 		info, err := os.Lstat(evidence)
 		if err != nil {
 			report.Detail = err.Error()
 			return
+		}
+		scratch := ""
+		if target.Config.BuildHost == "" {
+			scratch, err = os.MkdirTemp(target.dir, "test-build-")
+			if err != nil {
+				report.Detail = err.Error()
+				return
+			}
+			check.instructions += "\nDisposable build directory: " + scratch + "\nKeep build products, exports, dependencies and caches in the disposable directory or ignored checkout paths."
+		} else {
+			check.instructions += "\nBuild and test only via kitchen-build from the assigned checkout. It provides a disposable remote workspace. Do not create a second local project or build in the evidence directory. Save command output with a local redirection outside the remote command."
 		}
 		defer func() {
 			if err := cleanTestOutputs(scratch, evidence, info); err != nil {
@@ -201,7 +222,7 @@ func (target Target) askCheck(ctx context.Context, dir string, check Check, head
 				report.Detail += " Test cleanup: " + err.Error()
 			}
 		}()
-		check.instructions += "\nDisposable build directory: " + scratch + "\nKeep build products, exports, dependencies and caches in the disposable directory or ignored checkout paths. Save logs, screenshots and diagnostics at the top level of the evidence directory. Its export, web, ios, dist, build and node_modules subdirectories are reserved for disposable builds and removed after the check.\n"
+		check.instructions += "\nSave logs, screenshots and diagnostics at the top level of the evidence directory. Its export, web, ios, dist, build and node_modules subdirectories are disposable and removed after the check.\n"
 	}
 	prompt := target.brief() + target.scopeNote(heads) + fmt.Sprintf("Inspect git diff %s..%s. Run ID %s. Evidence directory: %s\n", target.Base, target.Candidate, target.ID, evidence) + check.instructions + verdictRules
 	effort := "medium"
@@ -237,7 +258,10 @@ func (target Target) askCheck(ctx context.Context, dir string, check Check, head
 }
 
 func cleanTestOutputs(scratch, evidence string, original os.FileInfo) error {
-	failures := os.RemoveAll(scratch)
+	var failures error
+	if scratch != "" {
+		failures = os.RemoveAll(scratch)
+	}
 	info, err := os.Lstat(evidence)
 	if err != nil || !info.IsDir() || !os.SameFile(original, info) {
 		return errors.Join(failures, errors.New("test evidence directory changed"))
@@ -282,6 +306,9 @@ func parallel(ctx context.Context, count, limit int, work func(int)) {
 func (run *Run) execute(ctx context.Context) error {
 	if run.Plan == nil {
 		return errors.New("no plan supplied by the Orchestrator")
+	}
+	if err := run.installBuildTools(); err != nil {
+		return err
 	}
 	if err := run.retryDeletes(ctx); err != nil {
 		fmt.Println("Codex cleanup pending:", err)

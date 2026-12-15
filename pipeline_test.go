@@ -30,6 +30,10 @@ func read(t *testing.T, path string) string {
 }
 func fixture(t *testing.T, mode string) {
 	t.Helper()
+	for _, key := range []string{"KITCHEN_BUILD_HOST", "KITCHEN_BUILD_RUN", "KITCHEN_BUILD", "KITCHEN_SSD", "KITCHEN_ARTIFACTS", "KITCHEN_DERIVED", "KITCHEN_SWIFTPM", "ZDOTDIR", "BASH_ENV"} {
+		t.Setenv(key, "")
+		must(t, os.Unsetenv(key))
+	}
 	home := t.TempDir()
 	for agent, file := range map[string]string{
 		"claude": "agent.sh", "codex": "codex.py", "gh": "gh.sh",

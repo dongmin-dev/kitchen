@@ -80,13 +80,12 @@ func openChef(ctx context.Context, config Config, goal string) error {
 	if err = os.Setenv("KITCHEN_SESSION", toJSON(ChefSession{Root: project.Root, Members: project.Members, Config: config})); err != nil {
 		return err
 	}
-	builder := config.BuildHost
-	if builder == "" {
-		builder = "this machine"
+	policy := fmt.Sprintf("workers=%s, automatically open PRs=%t, extra required UI=%s, Figma forced=%t, build host=%s", config.Workers, !config.Local, config.RequiredUI, config.RequireFigma, buildHostLabel(config.BuildHost))
+	if config.BuildHost != "" {
+		policy += ". Every build, dependency install, bundling step and build-capable test must use this SSH host. Never compile here or direct an agent to bypass Kitchen. The agents have a kitchen-build launcher. Simulator and browser interactions stay here. Report an unavailable builder instead of falling back"
 	}
-	policy := fmt.Sprintf("workers=%s, automatically open PRs=%t, extra required UI=%s, Figma forced=%t, Expo iOS builder=%s", config.Workers, !config.Local, config.RequiredUI, config.RequireFigma, builder)
 	args := []string{"claude", "--dangerously-skip-permissions", "--model", config.ChefModel, "--effort", "high", "--append-system-prompt", project.chefPrompt(policy, config.MaxParallel)}
-	settings, err := chefHooks(executable)
+	settings, err := chefHooks(executable, config.BuildHost)
 	if err != nil {
 		return err
 	}

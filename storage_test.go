@@ -29,7 +29,7 @@ func TestVolumeGuard(t *testing.T) {
 	setup := strings.NewReplacer("volume=/Volumes/SSD", "volume=\"$VOLUME\"", "/usr/bin/lockf", "lockf").Replace(builderScript)
 	check := func(want string) {
 		t.Helper()
-		cmd := newProcess(t.Context(), home, "/bin/sh", "-c", setup, "kitchen", "yes", "build", `echo "started:$KITCHEN_SSD"`)
+		cmd := newProcess(t.Context(), home, "/bin/sh", "-c", setup, "kitchen", "yes", "build", `set -eu; test "$GOCACHE" = "$KITCHEN_SSD/tmp/go-build"; test "$GOMODCACHE" = "$KITCHEN_SSD/tmp/go-mod"; test "$PLATFORMIO_CORE_DIR" = "$KITCHEN_SSD/tmp/platformio"; echo "started:$KITCHEN_SSD:$PATH"`)
 		out, err := cmd.CombinedOutput()
 		if !strings.Contains(string(out), want) || (err == nil) != strings.HasPrefix(want, "started:") || (err != nil && strings.Contains(string(out), "started:")) {
 			t.Fatalf("expected %q got %q %v", want, out, err)
@@ -54,6 +54,14 @@ func TestVolumeGuard(t *testing.T) {
 	check("less than 10")
 	t.Setenv("FREE", "20000000")
 	check("started:" + root)
+	bin := filepath.Join(root, "tools", "bin")
+	must(t, os.MkdirAll(bin, 0700))
+	check("started:" + root + ":" + bin + ":")
+	must(t, os.Remove(bin))
+	must(t, os.Symlink(home, bin))
+	check("invalid directory")
+	must(t, os.Remove(bin))
+	must(t, os.Mkdir(bin, 0700))
 	must(t, os.Remove(filepath.Join(root, "tmp")))
 	must(t, os.Symlink(home, filepath.Join(root, "tmp")))
 	check("invalid directory")

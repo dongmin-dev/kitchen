@@ -37,7 +37,15 @@ fi
 if [ "$mode" = doctor ] || [ "$mode" = cache ]; then
   printf '%s (%s GiB free)\n' "$base" "$((free / 1048576))"
 fi
+# Optional builder-only toolchains. Never edit the login shell or the caller's PATH.
+if [ -e "$base/tools" ] || [ -L "$base/tools" ]; then
+  for dir in "$base/tools" "$base/tools/bin"; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -f %d "$dir")" = "$device" ] || fail "invalid directory $dir"
+  done
+  export PATH="$base/tools/bin:$PATH"
+fi
 export KITCHEN_SSD="$base" KITCHEN_DERIVED="$base/derived-data" KITCHEN_SWIFTPM="$base/swiftpm"
+export GOCACHE="$base/tmp/go-build" GOMODCACHE="$base/tmp/go-mod" PLATFORMIO_CORE_DIR="$base/tmp/platformio"
 export TMPDIR="$base/tmp/" TMP="$base/tmp" TEMP="$base/tmp"
 export npm_config_cache="$base/npm" CP_CACHE_DIR="$base/cocoapods/cache"
 export CP_HOME_DIR="$base/cocoapods/home" CP_REPOS_DIR="$base/cocoapods/home/repos"

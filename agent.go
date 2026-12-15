@@ -40,12 +40,11 @@ type Plan struct {
 	Mac        string    `json:"macos"`
 }
 type Report struct {
-	Repo         string   `json:"repo,omitempty"`
-	Acknowledged []string `json:"acknowledged,omitempty"`
-	Name         string   `json:"name,omitempty"`
-	Evidence     string   `json:"evidence,omitempty"`
-	Status       string   `json:"status"`
-	Detail       string   `json:"detail"`
+	Repo     string `json:"repo,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Evidence string `json:"evidence,omitempty"`
+	Status   string `json:"status"`
+	Detail   string `json:"detail"`
 }
 
 func (r Report) display() string {
@@ -149,17 +148,6 @@ func (j *Job) setPlan(p Plan) error {
 	if p.Design != "" && len(p.Journeys) == 0 && strings.TrimSpace(p.Web+p.IOS+p.Mac+j.Config.UI) == "" {
 		return errors.New("Figma requires UI checks for visual comparison")
 	}
-	if j.Config.Policy == "mixed" && len(p.Tasks) > 1 {
-		same := true
-		for _, t := range p.Tasks[1:] {
-			if t.Agent != p.Tasks[0].Agent {
-				same = false
-			}
-		}
-		if same {
-			p.Tasks[1].Agent = other(p.Tasks[0].Agent)
-		}
-	}
 	if err := j.bindJourneys(&p); err != nil {
 		return err
 	}
@@ -184,11 +172,12 @@ func (j *Job) implement(ctx context.Context, dir, name, provider, assignment str
 	prompt := j.brief() + assignment + `
 Implement the assignment now, including tests. Leave changes uncommitted in this worktree. Do not add secrets or build outputs. The controller stages non-ignored changes. Return PASS with a summary when ready, BLOCKED for missing prerequisites, ERROR for tool failure, or FAIL if incomplete.`
 	var r Report
-	if e := j.agentWithPeers(ctx, dir, name, provider, "high", prompt, reportSchema, &r, peers); e != nil {
+	applied, e := j.agentWithPeers(ctx, dir, name, provider, "high", prompt, reportSchema, &r, peers)
+	if e != nil {
 		return nil, e
 	}
 	if r.Status != "PASS" || strings.TrimSpace(r.Detail) == "" {
 		return nil, fmt.Errorf("%s: %s %s", name, r.Status, r.Detail)
 	}
-	return r.Acknowledged, nil
+	return applied, nil
 }

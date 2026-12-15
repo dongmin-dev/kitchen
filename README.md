@@ -130,7 +130,7 @@ Options go before the goal: `kitchen --local --test 'npm ci && npm test' "fix th
 | `--test <command>` | none | A shell command that must exit 0 in each changed repository |
 | `--ui <list>` | planned by Chef | Extra required UI checks: `web`, `ios`, `macos` |
 | `--figma` | off | Require a Figma design and compare any implemented UI |
-| `--workers <policy>` | `mixed` | `mixed`, `claude` or `codex` |
+| `--workers <policy>` | `mixed` | `mixed` keeps the provider Chef picks for each task. `claude` or `codex` uses one for all |
 | `--jobs <n>` | `4` | Workers or checks running at once, 1 to 8 |
 | `--fixes <n>` | `3` | Automatic fix rounds, 0 to 10 |
 | `--minutes <n>` | `45` | Time limit for one agent turn, test or question |

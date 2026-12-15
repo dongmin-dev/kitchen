@@ -401,7 +401,6 @@ func (j target) destination(ctx context.Context) (string, error) {
 	return name, e
 }
 
-func (j *Job) clean(ctx context.Context) error { return j.cleanup(ctx, false, false) }
 func (j *Job) cleanup(ctx context.Context, discard, purge bool) error {
 	f, e := j.lock()
 	if e != nil {
@@ -456,9 +455,6 @@ func (j *Job) cleanup(ctx context.Context, discard, purge bool) error {
 		fmt.Fprintln(os.Stderr, "Codex conversations left in place:", err)
 	}
 	if purge {
-		if !validID.MatchString(j.ID) || j.dir != filepath.Join(root(), j.ID) {
-			return errors.New("invalid run path")
-		}
 		return os.RemoveAll(j.dir)
 	}
 	return nil

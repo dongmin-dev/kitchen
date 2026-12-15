@@ -229,7 +229,7 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 				if err != nil && !os.IsNotExist(err) {
 					return err
 				}
-				if e = j.saveDesign(ctx, p.Dir, j.designer().Base, previous, d); e != nil {
+				if e = j.saveDesign(ctx, p.Dir, j.designer().Base, previous, d, p.Decisions); e != nil {
 					return e
 				}
 			}
@@ -247,9 +247,6 @@ func (j *Job) reconcile(ctx context.Context, retry bool) error {
 }
 
 func (j target) dropPins(ctx context.Context) {
-	if !validID.MatchString(j.ID) {
-		return
-	}
 	refs, e := git(ctx, j.Repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/kitchen/"+j.ID+"/")
 	if e == nil {
 		for _, line := range strings.Split(refs, "\n") {

@@ -57,7 +57,7 @@ func designJob(t *testing.T, mode string) *Job {
 }
 func TestFigmaDependencyAndComparison(t *testing.T) {
 	j := designJob(t, "design")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	trace := read(t, os.Getenv("TRACE"))
 	if !strings.Contains(trace, "compared") || !strings.Contains(trace, "worker2 claude") {
 		t.Fatal(trace)
@@ -71,7 +71,7 @@ func TestFigmaDependencyAndComparison(t *testing.T) {
 }
 func TestInvalidFigmaBlocksConsumer(t *testing.T) {
 	j := designJob(t, "bad-design")
-	if launch(t.Context(), j, false) == nil {
+	if runController(t.Context(), j) == nil {
 		t.Fatal("invalid design accepted")
 	}
 	trace := read(t, os.Getenv("TRACE"))
@@ -119,7 +119,7 @@ func TestAbandonAndPurge(t *testing.T) {
 	if e == nil {
 		t.Fatal("worker should fail")
 	}
-	if j.clean(t.Context()) == nil {
+	if j.cleanup(t.Context(), false, false) == nil {
 		t.Fatal("discard should be explicit")
 	}
 	must(t, j.cleanup(t.Context(), true, true))
@@ -151,7 +151,7 @@ func TestBuildArchive(t *testing.T) {
 
 func TestVisualCorrection(t *testing.T) {
 	j := designJob(t, "visual-fix")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	trace := read(t, os.Getenv("TRACE")+".herdr")
 	if strings.Count(trace, "agent prompt k-worker-2-") != 2 || strings.Count(trace, "agent start k-worker-2-") != 1 ||
 		strings.Count(read(t, os.Getenv("TRACE")), "compared") != 2 {

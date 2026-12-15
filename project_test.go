@@ -138,7 +138,7 @@ func TestProjectDiscoveryAndScope(t *testing.T) {
 	if _, e := submitProject(t, p, projectPlan(), "--local"); e == nil {
 		t.Fatal("accepted new repositories without restarting Chef")
 	}
-	if e := launch(t.Context(), j, false); e == nil || !strings.Contains(e.Error(), "replaced") {
+	if e := runController(t.Context(), j); e == nil || !strings.Contains(e.Error(), "replaced") {
 		t.Fatal(e)
 	}
 }
@@ -148,7 +148,7 @@ func TestProjectChain(t *testing.T) {
 	plan := projectPlan()
 	plan.Tasks = append(plan.Tasks, Task{Repo: "one", Agent: "codex", Task: "round trip", After: []int{3}})
 	j := projectJob(t, p, plan, "--local", "--jobs", "2")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	j = reloaded(t, j)
 	if j.Phase != "done" || len(j.Reports) != 8 {
 		t.Fatalf("%s %#v", j.Phase, j.Reports)
@@ -171,14 +171,14 @@ func TestProjectChain(t *testing.T) {
 		}
 	}
 	checkOriginals(t, p, j)
-	must(t, j.clean(t.Context()))
+	must(t, j.cleanup(t.Context(), false, false))
 }
 func TestProjectGates(t *testing.T) {
 	for _, mode := range []string{"project-block", "project-dirty", "project-bad", "project-tamper", "project-pause"} {
 		t.Run(mode, func(t *testing.T) {
 			p := projectFixture(t, mode, false)
 			j := projectJob(t, p, projectPlan(), "--local")
-			if e := launch(t.Context(), j, false); e == nil {
+			if e := runController(t.Context(), j); e == nil {
 				t.Fatal("unexpected publication")
 			}
 			j = reloaded(t, j)
@@ -209,12 +209,12 @@ func TestProjectGates(t *testing.T) {
 					}
 				}
 				t.Setenv("MODE", "project")
-				must(t, launch(t.Context(), j, false))
+				must(t, runController(t.Context(), j))
 				j = reloaded(t, j)
 				if j.Tasks[0] != prior || j.Phase != "done" || len(prompts(t, j, "worker-1")) != 1 {
 					t.Fatal("repeated work")
 				}
-				must(t, j.clean(t.Context()))
+				must(t, j.cleanup(t.Context(), false, false))
 			default:
 				if len(j.Reports) == 0 || j.Reports[len(j.Reports)-1].Name != "integration" {
 					t.Fatal("did not reach integration", j.Problem)
@@ -231,7 +231,7 @@ func TestProjectCorrections(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			p := projectFixture(t, mode, false)
 			j := projectJob(t, p, projectPlan(), "--local")
-			must(t, launch(t.Context(), j, false))
+			must(t, runController(t.Context(), j))
 			j = reloaded(t, j)
 			if j.Round != 1 || repoGit(t, "two words", "show", j.branch()+":fixed") != "repaired" {
 				t.Fatal(j)
@@ -258,7 +258,7 @@ func TestProjectReferenceAndUI(t *testing.T) {
 	plan.Tasks[1].NeedsDesign = true
 	plan.Journeys = []Journey{{Repo: "two words", Web: "open home"}}
 	j := projectJob(t, p, plan, "--local", "--figma", "--ui", "web", "--test", `test -s ../zeta/README && test -s ../one/a && test -s '../two words/b'`)
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	j = reloaded(t, j)
 	if j.target("zeta").Published || repoGit(t, "zeta", "branch", "--list", "kitchen*") != "" {
 		t.Fatal("read-only branch")
@@ -311,7 +311,7 @@ func TestProjectAskAndShare(t *testing.T) {
 func TestProjectPartialPublication(t *testing.T) {
 	p := projectFixture(t, "project-partial", true)
 	j := projectJob(t, p, projectPlan())
-	if e := launch(t.Context(), j, false); e == nil {
+	if e := runController(t.Context(), j); e == nil {
 		t.Fatal("missing PR failure")
 	}
 	j = reloaded(t, j)
@@ -325,7 +325,7 @@ func TestProjectPartialPublication(t *testing.T) {
 		t.Fatal("mutated frozen revision")
 	}
 	t.Setenv("MODE", "project")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	j = reloaded(t, j)
 	trace := read(t, os.Getenv("TRACE"))
 	if strings.Count(trace, "created ") != 3 || strings.Count(trace, "created one\n") != 1 || strings.Count(trace, "integration\n") != 1 {
@@ -346,7 +346,7 @@ func TestProjectPreflight(t *testing.T) {
 	p := projectFixture(t, "project", true)
 	j := projectJob(t, p, projectPlan())
 	repoGit(t, "zeta", "push", "origin", "HEAD:refs/heads/"+j.branch())
-	if e := launch(t.Context(), j, false); e == nil || !strings.Contains(e.Error(), "remote result branch changed") {
+	if e := runController(t.Context(), j); e == nil || !strings.Contains(e.Error(), "remote result branch changed") {
 		t.Fatal(e)
 	}
 	for _, name := range []string{"one", "two words"} {
@@ -368,7 +368,7 @@ func TestProjectRefresh(t *testing.T) {
 		repoGit(t, name, "commit", "--allow-empty", "-m", "upstream "+name)
 		repoGit(t, name, "push", "origin", "main")
 	}
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	j = reloaded(t, j)
 	trace := read(t, os.Getenv("TRACE"))
 	if j.Refreshes != 1 || strings.Count(trace, "review ") != 6 || strings.Count(trace, "integration\n") != 2 {
@@ -387,7 +387,7 @@ func TestProjectSubset(t *testing.T) {
 	plan := projectPlan()
 	plan.Tasks = plan.Tasks[:1]
 	j := projectJob(t, p, plan, "--local")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	j = reloaded(t, j)
 	if len(j.Repositories) != 1 || len(j.Reports) != 2 || !j.target("one").Published {
 		t.Fatal(j)
@@ -408,7 +408,7 @@ func TestProjectVisualRepair(t *testing.T) {
 	plan.Tasks[1].NeedsDesign = true
 	plan.Journeys = []Journey{{Repo: "two words", Web: "check layout"}}
 	j := projectJob(t, p, plan, "--local")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	j = reloaded(t, j)
 	if j.Round != 1 || repoGit(t, "two words", "show", j.branch()+":fixed") != "repaired" || strings.Count(read(t, os.Getenv("TRACE")), "compared") != 2 {
 		t.Fatal(j.Reports)
@@ -422,7 +422,7 @@ func TestProjectDelayedHandoff(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- launch(ctx, j, false) }()
+	go func() { done <- runController(ctx, j) }()
 	var worker panel
 	until(t, ctx, func() bool {
 		for _, p := range panels(j) {
@@ -443,11 +443,11 @@ func TestProjectDelayedHandoff(t *testing.T) {
 	peer := filepath.Join(filepath.Dir(worker.Dir), "one", "a")
 	original := read(t, peer)
 	must(t, os.WriteFile(peer, []byte("tampered"), 0600))
-	if e := launch(t.Context(), j, false); e == nil || !strings.Contains(e.Error(), "reference") {
+	if e := runController(t.Context(), j); e == nil || !strings.Contains(e.Error(), "reference") {
 		t.Fatal("accepted modified reference", e)
 	}
 	must(t, os.WriteFile(peer, []byte(original), 0600))
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	j = reloaded(t, j)
 	if j.Phase != "done" || len(prompts(t, j, "worker-2")) != 1 {
 		t.Fatal("late result not recovered")
@@ -489,7 +489,7 @@ func TestProjectSharedConflict(t *testing.T) {
 		Task{Repo: "zeta", Agent: "codex", Task: "second consumer", After: []int{2, 1}},
 	)
 	j := projectJob(t, p, plan, "--local", "--jobs", "4")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	j = reloaded(t, j)
 	trace := read(t, os.Getenv("TRACE"))
 	if strings.Count(trace, "conflict\n") != 1 || repoGit(t, "one", "show", j.branch()+":a") != "merged" {

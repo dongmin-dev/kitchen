@@ -17,7 +17,7 @@ func asyncRun(t *testing.T, j *Job) (context.Context, <-chan error) {
 	done := make(chan error, 1)
 	exited := make(chan struct{})
 	must(t, armWatcher(j))
-	go func() { defer close(exited); done <- launch(ctx, j, false) }()
+	go func() { defer close(exited); done <- runController(ctx, j) }()
 	t.Cleanup(func() { cancel(); <-exited })
 	return ctx, done
 }

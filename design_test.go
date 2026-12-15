@@ -48,7 +48,7 @@ func TestFigmaOnlySingleRepository(t *testing.T) {
 	plan.Design = "Create a new design"
 	refs := g(t, "show-ref")
 	j := projectJob(t, p, plan, "--figma", "--workers", "codex")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	j = reloaded(t, j)
 	if j.Phase != "done" || j.Base != "" || j.Candidate != "" || j.Saved != "" || j.PR != "" || j.Releasing || len(j.Tasks)+len(j.Reports)+len(panels(j)) != 0 {
 		t.Fatal(j)
@@ -64,7 +64,7 @@ func TestFigmaOnlySingleRepository(t *testing.T) {
 	if d.fileKey() != "fixture" || d.Frames[0] != "1:2" {
 		t.Fatal(d)
 	}
-	must(t, j.clean(t.Context()))
+	must(t, j.cleanup(t.Context(), false, false))
 	if _, e := j.readDesign(); e != nil {
 		t.Fatal("lost handoff", e)
 	}
@@ -102,7 +102,7 @@ func TestFigmaOnlyRecovery(t *testing.T) {
 	j := projectJob(t, p, figmaPlan(), "--local")
 	for _, mode := range []string{"blocked-design", "bad-design", "other-design"} {
 		t.Setenv("MODE", mode)
-		if e = launch(t.Context(), j, false); e == nil || reloaded(t, j).Phase != "blocked" {
+		if e = runController(t.Context(), j); e == nil || reloaded(t, j).Phase != "blocked" {
 			t.Fatal(mode, e)
 		}
 		if _, e = j.readDesign(); !os.IsNotExist(e) {
@@ -110,17 +110,17 @@ func TestFigmaOnlyRecovery(t *testing.T) {
 		}
 	}
 	t.Setenv("MODE", "design")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	j = reloaded(t, j)
 	if j.Phase != "done" || strings.Count(read(t, os.Getenv("TRACE")+".herdr"), "agent start ") != 1 {
 		t.Fatal(j)
 	}
 	before := len(prompts(t, j, "designer"))
 	must(t, j.mark("interrupted"))
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	must(t, os.WriteFile(j.path("figma.json"), []byte("invalid"), 0600))
 	must(t, j.mark("interrupted"))
-	if e := launch(t.Context(), j, false); e == nil || len(prompts(t, j, "designer")) != before {
+	if e := runController(t.Context(), j); e == nil || len(prompts(t, j, "designer")) != before {
 		t.Fatal("replayed a completed edit", e)
 	}
 }
@@ -145,21 +145,21 @@ func TestFigmaOnlyLateHandoff(t *testing.T) {
 		t.Fatal("expected interruption")
 	}
 	must(t, os.Remove(filepath.Join(os.Getenv("TRACE")+".panes", pending.Name+".busy")))
-	if launch(t.Context(), j, false) == nil {
+	if runController(t.Context(), j) == nil {
 		t.Fatal("replaced a pending Designer")
 	}
 	must(t, os.WriteFile(pending.Pending, []byte("{"), 0600))
-	if err := launch(t.Context(), j, false); err == nil || !strings.Contains(err.Error(), "invalid pending Figma handoff") {
+	if err := runController(t.Context(), j); err == nil || !strings.Contains(err.Error(), "invalid pending Figma handoff") {
 		t.Fatal("retried an incomplete handoff", err)
 	}
 	wrong := design{Status: "PASS", URL: "https://figma.com/file/other/UI", Detail: "different file", Frames: []string{"2:3"}}
 	must(t, save(pending.Pending, wrong))
-	if err := launch(t.Context(), j, false); err == nil || !strings.Contains(err.Error(), "different Figma file") {
+	if err := runController(t.Context(), j); err == nil || !strings.Contains(err.Error(), "different Figma file") {
 		t.Fatal("accepted a different file after restart", err)
 	}
 	d := design{Status: "PASS", URL: "https://figma.com/file/fixture/Updated", Detail: "verified both states", Frames: []string{"2:3"}}
 	must(t, save(pending.Pending, d))
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	got, e := j.readDesign()
 	must(t, e)
 	if got.URL != d.URL || len(prompts(t, j, "designer")) != 1 || reloaded(t, j).Phase != "done" {

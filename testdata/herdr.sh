@@ -216,10 +216,5 @@ case "$prompt" in
  *) exit 29 ;;
 esac
 fi
-ids=$(sed -n 's/^Decision IDs to acknowledge: //p' "$task" | tail -1)
-if [ -n "$ids" ] && [ "$MODE" != late-missing ]; then
-  printf '%s,"acknowledged":%s}\n' "$(printf '%s' "$reply" | sed 's/}$//')" "$ids" > "$out"
-else
-  printf '%s\n' "$reply" > "$out"
-fi
+printf '%s\n' "$reply" > "$out"
 if [ "${MODE:-}" = stalled-late ]; then echo agent_prompt_stalled >&2; exit 1; fi

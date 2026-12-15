@@ -21,6 +21,7 @@ type layout struct {
 type panel struct {
 	DeletePending                                     bool              `json:",omitempty"`
 	Peers                                             map[string]string `json:",omitempty"`
+	Decisions                                         []string          `json:",omitempty"`
 	Terminal                                          string            `json:",omitempty"`
 	CodexID                                           string            `json:",omitempty"`
 	Recheck                                           bool
@@ -264,9 +265,9 @@ func (p *panel) launch(ctx context.Context, flags []string) error {
 		if err == nil {
 			return nil
 		}
-		stillLoading := strings.Contains(err.Error(), "agent_not_ready")
+		startedButBlocked := strings.Contains(err.Error(), "agent_not_ready")
 		paneBusy := strings.Contains(err.Error(), "agent_pane_busy")
-		if stillLoading {
+		if startedButBlocked {
 			return nil
 		}
 		if !paneBusy || attempt >= 20 {
@@ -339,6 +340,7 @@ func (j *Job) agentTurn(ctx context.Context, dir, name, provider, effort, prompt
 		return err
 	}
 	p.Peers = session.Peers
+	p.Decisions = session.Decisions
 	if err = p.enter("starting"); err != nil {
 		return err
 	}

@@ -307,7 +307,6 @@ func doctor(ctx context.Context, args ...string) error {
 }
 func options(ctx context.Context, args []string) (Config, string, error) {
 	var c Config
-	var detach bool
 	fs := flag.NewFlagSet("chef", flag.ContinueOnError)
 	fs.BoolVar(&c.Figma, "figma", false, "require a Figma design and compare any implemented UI")
 	initial, err := defaultBuildHost()
@@ -316,7 +315,6 @@ func options(ctx context.Context, args []string) (Config, string, error) {
 	}
 	fs.StringVar(&c.BuildHost, "build-host", initial, "SSH builder for Expo iOS (empty for this machine)")
 	fs.BoolVar(&c.Local, "local", false, "start from current HEAD, never publish")
-	fs.BoolVar(&detach, "detach", false, "accepted for compatibility, the controller always runs separately")
 	fs.IntVar(&c.Jobs, "jobs", 4, "max simultaneous workers or checks (1–8)")
 	fs.IntVar(&c.Fixes, "fixes", 3, "max automatic correction rounds (0–10)")
 	fs.IntVar(&c.Minutes, "minutes", 45, "timeout per agent or test in minutes (1–1440)")
@@ -346,13 +344,6 @@ func options(ctx context.Context, args []string) (Config, string, error) {
 		return c, "", e
 	}
 	return c, strings.TrimSpace(strings.Join(fs.Args(), " ")), nil
-}
-func createJob(ctx context.Context, c Config, req request) (*Job, error) {
-	p, e := discover(ctx, ".")
-	if e != nil {
-		return nil, e
-	}
-	return p.createJob(ctx, c, req)
 }
 func (p project) createJob(ctx context.Context, c Config, req request) (*Job, error) {
 	goal := strings.TrimSpace(req.Goal)
@@ -390,16 +381,6 @@ func within(dir, p string) bool {
 	r, e := filepath.Rel(dir, p)
 	return e == nil && r != ".." && !strings.HasPrefix(r, ".."+string(os.PathSeparator))
 }
-func launch(ctx context.Context, j *Job, detach bool) error {
-	if e := checkHerdr(ctx); e != nil {
-		return e
-	}
-	if detach {
-		return launchController(j)
-	}
-	return runController(ctx, j)
-}
-
 func launchController(j *Job) error {
 	lock, e := j.lock()
 	if e != nil {
@@ -552,7 +533,7 @@ func dispatchCLI(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
-	return launch(ctx, j, true)
+	return launchController(j)
 }
 
 func stopCLI(id string) error {
@@ -614,7 +595,13 @@ func resumeCLI(ctx context.Context, args []string) error {
 		}
 	}
 	j.RetryMissing = *retry
-	return launch(ctx, j, *detach)
+	if e = checkHerdr(ctx); e != nil {
+		return e
+	}
+	if *detach {
+		return launchController(j)
+	}
+	return runController(ctx, j)
 }
 
 func chefCLI(ctx context.Context, args []string) error {
@@ -642,7 +629,7 @@ func cli(ctx context.Context, a []string) error {
 	case name == "-h" || name == "--help" || name == "help":
 		fmt.Print(usage)
 		return nil
-	case name == "chef" || name == "run":
+	case name == "chef":
 		return chefCLI(ctx, args)
 	case name == "cache":
 		return cacheCLI(ctx, args)

@@ -14,11 +14,10 @@ var frameID = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
 var figmaTarget = regexp.MustCompile(`https://(?:www\.)?figma\.com/(?:design|file)/([A-Za-z0-9_-]+)`)
 
 type design struct {
-	Acknowledged []string `json:"acknowledged,omitempty"`
-	Status       string   `json:"status"`
-	URL          string   `json:"url"`
-	Detail       string   `json:"detail"`
-	Frames       []string `json:"frames"`
+	Status string   `json:"status"`
+	URL    string   `json:"url"`
+	Detail string   `json:"detail"`
+	Frames []string `json:"frames"`
 }
 
 const designSchema = `{"type":"object","additionalProperties":false,"required":["status","url","detail","frames"],"properties":{"status":{"type":"string","enum":["PASS","BLOCKED","ERROR"]},"url":{"type":"string"},"detail":{"type":"string"},"frames":{"type":"array","items":{"type":"string"}}}}`
@@ -129,13 +128,14 @@ Use the specified file when provided, otherwise create a new design file. Use ed
 Recheck the existing handoff against the shared decisions. Inspect the existing frames and update only the affected design in the same file if needed. Never create another file. Return the same file URL, complete frame IDs and a refreshed specification describing the change or why none was needed.`
 	}
 	var d design
-	if e = j.agent(ctx, dir, "designer", "claude", "high", prompt, designSchema, &d); e != nil {
+	applied, e := j.agentWithPeers(ctx, dir, "designer", "claude", "high", prompt, designSchema, &d, nil)
+	if e != nil {
 		return e
 	}
-	return j.saveDesign(ctx, dir, base, previous, d)
+	return j.saveDesign(ctx, dir, base, previous, d, applied)
 }
 
-func (j *Job) saveDesign(ctx context.Context, dir, base string, previous, d design) error {
+func (j *Job) saveDesign(ctx context.Context, dir, base string, previous, d design, applied []string) error {
 	if d.Status != "PASS" {
 		return fmt.Errorf("Figma %s: %s", d.Status, d.Detail)
 	}
@@ -152,13 +152,11 @@ func (j *Job) saveDesign(ctx context.Context, dir, base string, previous, d desi
 	if previous.URL != "" && previous.fileKey() != d.fileKey() {
 		return errors.New("designer changed Figma file during decision recheck")
 	}
-	ids := d.Acknowledged
-	d.Acknowledged = nil
 	if e := save(j.path("figma.json"), d); e != nil {
 		return e
 	}
 	fmt.Println("  Figma ·", d.URL)
-	return j.acknowledge(ctx, "designer", ids)
+	return j.acknowledge(ctx, "designer", applied)
 }
 
 type completion struct {

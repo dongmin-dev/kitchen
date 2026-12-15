@@ -22,7 +22,7 @@ func TestCodexRetention(t *testing.T) {
 		t.Fatal("missing reusable workers")
 	}
 	t.Setenv("MODE", "")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	var count int
 	for _, p := range panelRecords(j, true) {
 		if p.Provider != "codex" {
@@ -39,7 +39,7 @@ func TestCodexRetention(t *testing.T) {
 	if count < 3 || strings.Count(read(t, file), "\n") != count {
 		t.Fatal(read(t, file))
 	}
-	must(t, j.clean(t.Context()))
+	must(t, j.cleanup(t.Context(), false, false))
 	if strings.Count(read(t, file), "\n") != count {
 		t.Fatal("duplicate delete")
 	}

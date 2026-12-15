@@ -2,21 +2,10 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
 )
-
-func sameIDs(expected, got []string) bool {
-	if len(expected) != len(got) {
-		return false
-	}
-	a, b := slices.Clone(expected), slices.Clone(got)
-	slices.Sort(a)
-	slices.Sort(b)
-	return slices.Equal(a, b)
-}
 
 func (d decision) waiting() []string {
 	var pending []string
@@ -36,14 +25,10 @@ func (j *Job) acknowledge(ctx context.Context, role string, ids []string) error 
 	}
 	return j.editDecisions(ctx, func(ds *[]decision) error {
 		now := time.Now()
-		for _, id := range ids {
-			idx := slices.IndexFunc(*ds, func(d decision) bool { return d.ID == id })
-			if idx < 0 {
-				return errors.New("unknown decision acknowledgment")
-			}
-			d := &(*ds)[idx]
-			if d.Answer == "" || !slices.Contains(d.Shared, role) {
-				return fmt.Errorf("%s is not a recipient of %s", role, id)
+		for i := range *ds {
+			d := &(*ds)[i]
+			if !slices.Contains(ids, d.ID) {
+				continue
 			}
 			if d.Acknowledged == nil {
 				d.Acknowledged = make(map[string]time.Time)

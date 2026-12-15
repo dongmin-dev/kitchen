@@ -63,7 +63,7 @@ func start(t *testing.T, opts ...string) (*Job, error) {
 	t.Helper()
 	j, e := testJob(t, opts...)
 	must(t, e)
-	e = launch(t.Context(), j, false)
+	e = runController(t.Context(), j)
 	latest, err := load(j.ID)
 	must(t, err)
 	if read(t, "README") != "uncommitted" || g(t, "branch", "--show-current") != "main" {
@@ -87,7 +87,7 @@ func TestMixedAndFix(t *testing.T) {
 	if strings.Count(trace, "review ") != 4 {
 		t.Fatal(trace)
 	}
-	must(t, j.clean(t.Context()))
+	must(t, j.cleanup(t.Context(), false, false))
 	if n := strings.Count(g(t, "worktree", "list", "--porcelain"), "worktree "); n != 1 {
 		t.Fatal(n)
 	}
@@ -117,12 +117,12 @@ func TestResume(t *testing.T) {
 	}
 	f, e := j.lock()
 	must(t, e)
-	if launch(t.Context(), j, false) == nil {
+	if runController(t.Context(), j) == nil {
 		t.Fatal("missing exclusive lock")
 	}
 	f.Close()
 	t.Setenv("MODE", "")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	trace := read(t, os.Getenv("TRACE"))
 	if strings.Count(trace, "worker1") != 1 || strings.Count(trace, "worker2") != 2 || strings.Count(trace, "plan") != 0 || strings.Contains(trace, "tests") {
 		t.Fatal(trace)
@@ -172,7 +172,7 @@ func TestBaseChanged(t *testing.T) {
 	must(t, e)
 	g(t, "commit", "--allow-empty", "-m", "advanced")
 	g(t, "push", "origin", "main")
-	e = launch(t.Context(), j, false)
+	e = runController(t.Context(), j)
 	must(t, e)
 	latest, err := load(j.ID)
 	must(t, err)
@@ -234,7 +234,7 @@ func TestInterruptHerdr(t *testing.T) {
 	must(t, e)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if e = launch(ctx, j, false); e == nil {
+	if e = runController(ctx, j); e == nil {
 		t.Fatal("cancel ignored")
 	}
 	if !strings.Contains(read(t, os.Getenv("TRACE")+".herdr"), "agent send-keys") {
@@ -242,6 +242,13 @@ func TestInterruptHerdr(t *testing.T) {
 	}
 }
 
+func createJob(ctx context.Context, c Config, req request) (*Job, error) {
+	p, e := discover(ctx, ".")
+	if e != nil {
+		return nil, e
+	}
+	return p.createJob(ctx, c, req)
+}
 func testJob(t *testing.T, opts ...string) (*Job, error) {
 	t.Helper()
 	c, _, e := options(t.Context(), opts)
@@ -261,7 +268,7 @@ func TestOrchestratorSession(t *testing.T) {
 	if !j.Config.Local || j.Plan == nil {
 		t.Fatal("lost session policy")
 	}
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	must(t, waitForResult(t.Context(), j.ID, time.Millisecond))
 	data := read(t, os.Getenv("TRACE")+".herdr")
 	if strings.Contains(data, "k-chef-") || strings.Contains(data, "agent focus") {
@@ -297,7 +304,7 @@ func TestClarification(t *testing.T) {
 		t.Fatal("missing decision")
 	}
 	t.Setenv("MODE", "")
-	must(t, launch(t.Context(), next, false))
+	must(t, runController(t.Context(), next))
 	trace := read(t, os.Getenv("TRACE"))
 	if strings.Count(trace, "worker1") != 1 || strings.Count(trace, "worker2") != 2 {
 		t.Fatal(trace)

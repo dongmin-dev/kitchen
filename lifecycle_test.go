@@ -21,7 +21,7 @@ func TestBlockedRecoveryExtension(t *testing.T) {
 	}
 	must(t, j.extend(1))
 	t.Setenv("MODE", "")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	after, e := load(j.ID)
 	must(t, e)
 	if after.Phase != "done" || after.Candidate != j.Candidate || after.Config.Fixes != 2 {
@@ -45,7 +45,7 @@ func TestPreserveRecoveryEdits(t *testing.T) {
 		t.Fatal("expected failed gate")
 	}
 	g(t, "branch", "-f", j.recovery(), j.Base)
-	if err := launch(t.Context(), j, false); err == nil || !strings.Contains(err.Error(), "refusing") {
+	if err := runController(t.Context(), j); err == nil || !strings.Contains(err.Error(), "refusing") {
 		t.Fatal(err)
 	}
 	if g(t, "rev-parse", j.recovery()) != j.Base {
@@ -54,7 +54,7 @@ func TestPreserveRecoveryEdits(t *testing.T) {
 }
 func TestCheapFailureSkipsScreens(t *testing.T) {
 	j := designJob(t, "blocked")
-	if launch(t.Context(), j, false) == nil {
+	if runController(t.Context(), j) == nil {
 		t.Fatal("expected blocked review")
 	}
 	data := read(t, os.Getenv("TRACE")+".herdr")
@@ -65,7 +65,7 @@ func TestCheapFailureSkipsScreens(t *testing.T) {
 		t.Fatal("unbounded panel count")
 	}
 	t.Setenv("MODE", "design")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	if !strings.Contains(read(t, os.Getenv("TRACE")), "compared") {
 		t.Fatal("published without design review")
 	}
@@ -118,11 +118,11 @@ func TestLateHandoff(t *testing.T) {
 	must(t, e)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if launch(ctx, j, false) == nil {
+	if runController(ctx, j) == nil {
 		t.Fatal("expected timeout")
 	}
 	trace := read(t, os.Getenv("TRACE")+".herdr")
-	if launch(t.Context(), j, false) == nil {
+	if runController(t.Context(), j) == nil {
 		t.Fatal("duplicated live job")
 	}
 	if strings.Count(read(t, os.Getenv("TRACE")+".herdr"), "agent prompt ") != strings.Count(trace, "agent prompt ") {
@@ -144,7 +144,7 @@ func TestLateHandoff(t *testing.T) {
 		must(t, save(p.Pending, Report{Status: "PASS", Detail: "late success"}))
 	}
 	t.Setenv("MODE", "")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	trace = read(t, os.Getenv("TRACE")+".herdr")
 	if strings.Count(trace, "agent prompt k-worker-") != 2 {
 		t.Fatal(trace)
@@ -159,7 +159,7 @@ func TestResumeRepairsExistingCandidate(t *testing.T) {
 	}
 	candidate := j.Candidate
 	must(t, j.extend(1))
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	after, e := load(j.ID)
 	must(t, e)
 	if after.Phase != "done" || after.Round != 1 || g(t, "rev-parse", after.Candidate+"^") != candidate || g(t, "show", after.Candidate+":fixed") != "corrected" {
@@ -192,7 +192,7 @@ func TestSevenWorkersRetainOnlyTwo(t *testing.T) {
 	}
 	j, e := createJob(t.Context(), c, request{"seven", p})
 	must(t, e)
-	if launch(t.Context(), j, false) == nil {
+	if runController(t.Context(), j) == nil {
 		t.Fatal("review should block")
 	}
 	j, e = load(j.ID)
@@ -204,7 +204,7 @@ func TestSevenWorkersRetainOnlyTwo(t *testing.T) {
 		g(t, "merge-base", "--is-ancestor", sha, j.recovery())
 	}
 	t.Setenv("MODE", "")
-	must(t, launch(t.Context(), j, false))
+	must(t, runController(t.Context(), j))
 	if len(panels(j)) != 0 || strings.Contains(g(t, "worktree", "list"), "/trees/") {
 		t.Fatal("resources remain")
 	}

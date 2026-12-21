@@ -28,6 +28,7 @@ On the builder itself, build with `go build -trimpath -o kitchen .` and export `
 | Coordinate a change across repositories | `bash testdata/project.sh` | The interface round trip passes, three simulated PRs open, and original drafts survive. |
 | Edit only a Figma file | `bash testdata/design.sh` | The Designer returns frame IDs. No Git ref, SSH build or Codex session is created. |
 | Reject incorrect evidence and resume | `kitchen build --worktree -- go test -race -count=1 -run 'Test(Proof|LateProof|PassingTestReport)' ./...` | A wrong baseline stops dispatch, failed proofs hold dependents and an integrated regression reaches repair. |
+| Review code comments | `kitchen build --worktree -- go test -race -count=1 -run '^TestNoComments' ./...` | The owner removes narration and keeps the executable shebang. A missing review blocks publication until resume. |
 
 Use each script's **exit status**. The completion banner can appear before the last assertions. Redirect output to a fresh log outside the repo if you need a transcript. The scripts remove their own temporary state. Never run cleanup on real user sessions for these tests.
 

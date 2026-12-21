@@ -50,7 +50,7 @@ flowchart LR
    | Check | Run by | What it does |
    | --- | --- | --- |
    | Task checks | Kitchen | Replays each scripted check on the integrated revisions |
-   | Review | The other provider | Reviews the full diff for defects and missed requirements |
+   | Review | The other provider | Checks [code comments](#reviewing-code-comments), then reviews the full diff for defects and missed requirements |
    | Tests | Codex | Runs the project's tests, or your `--test` command, whose exit code decides |
    | Integration | Codex | With two or more repositories, checks that their changes work together |
    | UI | Codex | Walks the planned journeys on web, iOS or macOS and saves screenshots |
@@ -144,6 +144,14 @@ kitchen proof --json "$id"
 The report shows expectations, attempts in time order, log paths and the latest checks. A baseline `PASS` for `reproduce` means Kitchen observed the planned failure. The worktree head identifies the parent of the edits. The integrated head identifies the commit tested for publication. Logs stay on your machine through `kitchen clean` unless you add `--purge`. Review logs before sharing them.
 
 This workflow draws on Lauren Tan's [Loops You Can Trust](https://x.com/poteto/status/2069824386283319343) and [pstack](https://github.com/cursor/plugins/tree/main/pstack). It works with Kitchen's existing providers. No Cursor installation is required.
+
+### Reviewing code comments
+
+Kitchen applies [pstack's `/no-comments` rule](https://github.com/cursor/plugins/blob/main/pstack/skills/no-comments/SKILL.md) automatically. Workers check their changes before handoff. If a comment explains a surprise in code they control, they clarify the code or capture the constraint in a test. For example, Kitchen tests that a failed SSH connection cannot count as reproducing a bug.
+
+The independent reviewer checks the diff first. Licenses, public API contracts, necessary directives and evidence of external constraints stay. A suppression that hides a real bug needs a fix. For a wider cleanup, name the files in your request to Chef.
+
+Each reviewer records exceptions in `comments.keep` and required changes in `comments.fix`. Each entry needs a file, line and reason. Two empty lists mean the reviewer found no comments to flag or justify. The controller checks the report, blocks an incomplete pass and sends findings to the worker for repair. Use `kitchen proof --json <id>` to inspect both lists under `checks`.
 
 ## Commands
 

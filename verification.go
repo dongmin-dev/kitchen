@@ -38,7 +38,7 @@ func (target Target) cachedCheck(ctx context.Context, check Check) Report {
 	key := sha256.Sum256([]byte(toJSON([]any{version, directions, target.Name, target.Base, target.Candidate, target.candidateHeads(), target.Plan, target.Clarifications, target.Config, target.Goal, check.instructions, check.provider, check.name})))
 	path := target.path(fmt.Sprintf("pass-%x.json", key))
 	var report Report
-	if data, err := os.ReadFile(path); err == nil && decodeStrict(data, &report) == nil && report.Repo == target.Name && report.Name == check.name && report.Status == verdictPass && report.Detail != "" && target.evidenceAvailable(report) {
+	if data, err := os.ReadFile(path); err == nil && decodeStrict(data, &report) == nil && report.Repo == target.Name && report.Name == check.name && report.Status == verdictPass && report.Detail != "" && target.evidenceAvailable(check, report) {
 		fmt.Println("  ↻", target.label()+check.name, "already passed for", target.Candidate[:8])
 		return report
 	}
@@ -50,7 +50,10 @@ func (target Target) cachedCheck(ctx context.Context, check Check) Report {
 	}
 	return report
 }
-func (target Target) evidenceAvailable(report Report) bool {
+func (target Target) evidenceAvailable(check Check, report Report) bool {
+	if check.reviews() {
+		return report.Comments.verdict() == verdictPass
+	}
 	if report.Name != testsCheck {
 		return true
 	}

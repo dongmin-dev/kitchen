@@ -70,6 +70,7 @@ case "$prompt" in
     cp a module-4 ;;
   *"Correct the following"*) test "$here" = 'two words'; test -s ../one/a; echo fix >> "$TRACE"; echo repaired > fixed ;;
   *"Independently review"*)
+    reply='{"status":"PASS","detail":"fixture evidence","comments":{"keep":[],"fix":[]}}'
     test -f ../one/a
     if [ "$MODE" != project-only ]; then test -f '../two words/b'; fi
     echo "review $here $agent" >> "$TRACE"

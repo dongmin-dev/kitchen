@@ -179,14 +179,28 @@ case "$prompt" in
    printf '%s' "$prompt" | grep -q 'figma.com/design/fixture/UI'
   fi
   if [ "${MODE:-}" = "worker-error" ]; then printf '%s\n' '{"status":"BLOCKED","detail":"fixture unavailable"}' > "$out"; exit 0; fi
+  if [ "$MODE" = comments ]; then
+    mkdir bin
+    printf '%s\n' '#!/bin/sh' '# Print b' 'echo b' > bin/label
+    chmod +x bin/label
+  fi
   if [ "${MODE:-}" = "conflict" ]; then echo b > a; else echo b > b; fi ;;
  *"Implement only task "[3-9]":"*)
   task_id=$(printf '%s' "$prompt" | sed -n 's/.*Implement only task \([3-9]\):.*/\1/p')
   echo task > "module-$task_id" ;;
  *"Resolve ONLY"*) echo both > a ;;
- *"Correct the following"*) echo fix >> "$TRACE"; echo corrected > fixed ;;
+ *"Correct the following"*)
+  echo fix >> "$TRACE"
+  if [ "$MODE" = comments ]; then
+    printf '%s\n' '#!/bin/sh' 'echo b' > bin/label
+  else
+    echo corrected > fixed
+  fi ;;
  *"Independently review"*)
   echo "review $agent" >> "$TRACE"
+  if [ "$MODE" != missing-comments ]; then
+    reply='{"status":"PASS","detail":"fixture evidence","comments":{"keep":[],"fix":[]}}'
+  fi
   if [ -x bin/slug ]; then test "$(./bin/slug 'a  b')" = a-b; else test -s a; fi
   if [ "${MODE:-}" != conflict ]; then test -s b; fi
   case "${MODE:-}" in
@@ -197,6 +211,11 @@ case "$prompt" in
    skip) reply='{"status":"SKIPPED","detail":"not exercised"}' ;;
    error) reply='{"status":"ERROR","detail":"tool failed"}' ;;
    corrupt) reply='{"status":"PASS"}' ;;
+   comments)
+     test "$(bin/label)" = b
+     fix='[]'
+     if grep -q '^# Print b' bin/label; then fix='[{"path":"bin/label","line":2,"reason":"remove narration"}]'; fi
+     reply='{"status":"PASS","detail":"label prints b","comments":{"keep":[{"path":"bin/label","line":1,"reason":"shebang selects sh"}],"fix":'$fix'}}' ;;
   esac ;;
  *"Actually walk this flow:"*)
   if [ "$MODE" = design ] || [ "$MODE" = askdesign ] || [ "$MODE" = visual-fix ] || [ "${MODE#late}" != "$MODE" ];then

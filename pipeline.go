@@ -44,7 +44,7 @@ func (target Target) plannedChecks() []Check {
 			continue
 		}
 		reviewers[reviewer] = true
-		checks = append(checks, Check{reviewCheck(reviewer), reviewer, reviewInstructions})
+		checks = append(checks, Check{reviewCheck(reviewer), reviewer, commentReviewInstructions + reviewInstructions})
 	}
 	checks = append(checks, Check{testsCheck, codex, testInstructions})
 	flow := target.journey()
@@ -227,11 +227,13 @@ func (target Target) askCheck(ctx context.Context, dir string, check Check, head
 	}
 	prompt := target.brief() + target.scopeNote(heads) + fmt.Sprintf("Inspect git diff %s..%s. Run ID %s. Evidence directory: %s\n", target.Base, target.Candidate, target.ID, evidence) + check.instructions + verdictRules
 	effort := "medium"
+	schema := reportSchema
 	if check.reviews() {
 		effort = "high"
+		schema = reviewSchema
 	}
 	var answer Report
-	if _, err = target.runAgent(ctx, Assignment{Dir: dir, Role: target.checkRole(check.name), Provider: check.provider, Effort: effort, Prompt: prompt, Schema: reportSchema}, &answer); err != nil {
+	if _, err = target.runAgent(ctx, Assignment{Dir: dir, Role: target.checkRole(check.name), Provider: check.provider, Effort: effort, Prompt: prompt, Schema: schema}, &answer); err != nil {
 		report.Detail = err.Error()
 		return
 	}
@@ -255,6 +257,9 @@ func (target Target) askCheck(ctx context.Context, dir string, check Check, head
 		report.Status = verdictBlocked
 		report.Detail = "no screenshot produced"
 	default:
+		if check.reviews() {
+			answer.applyCommentReview()
+		}
 		answer.Evidence = evidence
 		return answer, true
 	}

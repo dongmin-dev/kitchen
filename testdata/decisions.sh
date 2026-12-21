@@ -28,6 +28,7 @@ test "$#" = 9
 test "$8" = --settings
 [[ "$9" = *"asyncRewake"* ]]
 [[ "$7" = *"answer --share"* ]]
+[[ "$7" = *"/no-comments"* ]]
 for _ in 1 2; do
  r=$("$KITCHEN_CLI" dispatch <<'REQUEST'
 {
@@ -100,6 +101,9 @@ slug = [c for c in checks if c["task"] == 1]
 assert [c["exit"] for c in slug] == [1, 0, 0]
 assert [pathlib.Path(c["evidence"]).read_text().strip() for c in slug] == ["a--b", "a-b", "a-b"]
 assert all("command" not in t for t in audit["tasks"])
+reviews = [r for r in audit["checks"] if r["name"].startswith("review-")]
+assert len(reviews) == 2
+assert all(r["comments"] == {"keep": [], "fix": []} for r in reviews)
 '
 done
 echo 'TWO_RUNS_COMPLETE'

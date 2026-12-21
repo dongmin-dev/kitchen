@@ -82,6 +82,11 @@ func (run *Run) writeProof(out io.Writer, asJSON bool) error {
 			continue
 		}
 		fmt.Fprintf(out, "  %s  %s  %s\n", report.label(), report.Status, report.Detail)
+		if report.Comments != nil {
+			for _, reason := range report.Comments.Keep {
+				fmt.Fprintln(out, "    /no-comments · kept", reason)
+			}
+		}
 		if report.Evidence != "" && !strings.Contains(report.Detail, report.Evidence) {
 			fmt.Fprintf(out, "    %s\n", report.Evidence)
 		}

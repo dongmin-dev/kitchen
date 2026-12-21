@@ -195,12 +195,12 @@ func (run *Run) settlePendingHandoff(ctx context.Context, panel *Panel, retryMis
 	case panel.Role == designerRole && run.designTarget().Candidate == "":
 		err = run.saveLateDesign(ctx, *panel, handoff)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errProofRejected) {
 		return err
 	}
 	panel.PendingResult = ""
 	panel.State = panelFinished
-	if err = saveJSON(panel.path, panel); err != nil {
+	if err = errors.Join(err, saveJSON(panel.path, panel)); err != nil {
 		return err
 	}
 	if isCheck(panel.Role) {
@@ -226,7 +226,7 @@ func (run *Run) commitLateWork(ctx context.Context, panel Panel, handoff []byte)
 		return err
 	}
 	if run.TaskCommits[task] == "" && target.Candidate == "" {
-		sha, err := commitWork(ctx, panel.Dir, panel.BaseRevision, run.taskCommitMessage(task))
+		sha, err := target.verifyAndCommitTask(ctx, task, panel.Dir, panel.BaseRevision, panel.Siblings)
 		if err != nil {
 			return err
 		}

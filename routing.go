@@ -60,6 +60,9 @@ func (run *Run) owningTask(ctx context.Context, failure Report) int {
 		if task.Repo != failure.Repo {
 			continue
 		}
+		if failure.Name == proofName(index) {
+			return index
+		}
 		if score := run.ownershipScore(ctx, index, failure); score > best {
 			owner, best = index, score
 		}
@@ -118,6 +121,18 @@ func (target Target) checkRole(name string) string {
 }
 
 func (run *Run) runChecks(ctx context.Context) []Report {
+	var results []Report
+	for i, task := range run.Plan.Tasks {
+		if !task.Proof.scripted() {
+			continue
+		}
+		target := run.target(task.Repo)
+		report := target.proofAt(ctx, i, integratedStage, target.Candidate, run.candidateHeads())
+		results = append(results, report)
+		if report.Status != verdictPass {
+			return results
+		}
+	}
 	type targetCheck struct {
 		Target
 		Check
@@ -127,7 +142,14 @@ func (run *Run) runChecks(ctx context.Context) []Report {
 		if target.ReadOnly {
 			continue
 		}
+		evidence, err := target.reviewProofPaths()
+		if err != nil {
+			return append(results, Report{Repo: target.Name, Name: "evidence", Status: verdictBlocked, Detail: err.Error()})
+		}
 		for _, check := range target.plannedChecks() {
+			if check.reviews() {
+				check.instructions += evidence
+			}
 			if check.walksUI() {
 				uiChecks = append(uiChecks, targetCheck{target, check})
 			} else {
@@ -135,7 +157,6 @@ func (run *Run) runChecks(ctx context.Context) []Report {
 			}
 		}
 	}
-	var results []Report
 	for i, group := range [][]targetCheck{coreChecks, uiChecks} {
 		batch := make([]Report, len(group))
 		parallel(ctx, len(group), run.Config.MaxParallel, func(index int) { batch[index] = group[index].cachedCheck(ctx, group[index].Check) })

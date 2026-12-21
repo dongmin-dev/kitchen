@@ -351,12 +351,14 @@ func (run *Run) assignJourneys(plan *Plan) error {
 	return nil
 }
 
-func (target Target) journey() Journey {
-	if target.Name == "" {
-		return Journey{"", target.Plan.Web, target.Plan.IOS, target.Plan.Mac}
+func (target Target) journey() Journey { return target.Plan.journey(target.Name) }
+
+func (plan *Plan) journey(repo string) Journey {
+	if repo == "" {
+		return Journey{"", plan.Web, plan.IOS, plan.Mac}
 	}
-	for _, flow := range target.Plan.Journeys {
-		if flow.Repo == target.Name {
+	for _, flow := range plan.Journeys {
+		if flow.Repo == repo {
 			return flow
 		}
 	}

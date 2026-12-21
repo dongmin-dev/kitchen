@@ -31,7 +31,7 @@ func isUICheck(name string) bool           { return strings.HasPrefix(name, "ui-
 func (check Check) walksUI() bool          { return isUICheck(check.name) }
 func (check Check) reviews() bool          { return strings.HasPrefix(check.name, "review-") }
 
-const reviewInstructions = `Independently review the complete diff and surrounding code for correctness, regressions and missed acceptance criteria. Report only actionable findings with file and line references. State severity, reproducible trigger and observable impact. FAIL for a demonstrated defect, data loss or missing requirement. Separate optional polish from blockers. Do not require compatibility with private development snapshots unless explicitly required. Verify the UI coverage specified by the plan. A required journey missing from the plan is BLOCKED. Do not duplicate the test runner.`
+const reviewInstructions = `Independently review the complete diff and surrounding code for correctness, regressions and missed acceptance criteria. Report only actionable findings with file and line references. State severity, reproducible trigger and observable impact. FAIL for a demonstrated defect, data loss or missing requirement. Separate optional polish from blockers. Do not require compatibility with private development snapshots unless explicitly required. Verify the UI coverage specified by the plan. A required journey missing from the plan is BLOCKED. Check each task's proof against its expected outcome. Challenge checks that pass without exercising the change. Trace one consequential consumer outside the diff and test the assumption it relies on. For performance inspect comparable before and after samples. Cite evidence and distinguish observations from inferences. Do not duplicate the test runner.`
 
 const testInstructions = `Install dependencies if needed. Prefer npm ci --prefer-offline, Jest --runInBand and low parallelism on memory-constrained machines. Discover and run the relevant automated tests, build or static checks. For documentation-only work or repositories without runnable tests inspect the actual diff against acceptance criteria and run git diff --check against the base. State exactly what was and was not executed. Missing required tests or dependencies cannot be silently skipped.`
 
@@ -44,7 +44,7 @@ func (target Target) plannedChecks() []Check {
 			continue
 		}
 		reviewers[reviewer] = true
-		checks = append(checks, Check{reviewCheck(reviewer), reviewer, reviewInstructions})
+		checks = append(checks, Check{reviewCheck(reviewer), reviewer, commentReviewInstructions + reviewInstructions})
 	}
 	checks = append(checks, Check{testsCheck, codex, testInstructions})
 	flow := target.journey()
@@ -54,7 +54,7 @@ func (target Target) plannedChecks() []Check {
 		{"macos", flow.Mac, "Prefer Computer Use with a separate testing profile. If unavailable try agent-device --platform macos. Never change system privacy permissions or operate unrelated apps."},
 	} {
 		if strings.TrimSpace(ui.journey) != "" {
-			checks = append(checks, Check{uiCheck(ui.platform), codex, ui.tool + " Actually walk this flow: " + ui.journey + ". Save PNG or JPEG screenshots in the specified evidence directory and cite the filenames. A build alone cannot pass. If you cannot exercise the actual UI return BLOCKED."})
+			checks = append(checks, Check{uiCheck(ui.platform), codex, ui.tool + " Actually walk this flow: " + ui.journey + ". Check each matching task expectation, including any persisted effect after reopening. Save PNG or JPEG screenshots showing the interaction and result in the specified evidence directory and cite the filenames. A build alone cannot pass. If you cannot exercise the actual UI return BLOCKED."})
 		}
 	}
 	return checks
@@ -138,6 +138,7 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 	}
 	if check.name == testsCheck && target.Config.TestCommand != "" {
 		log, err := target.runTestCommand(ctx, dir)
+		defer func() { report.Evidence = log }()
 		switch {
 		case log == "":
 			report.Detail = err.Error()
@@ -222,15 +223,17 @@ func (target Target) askCheck(ctx context.Context, dir string, check Check, head
 				report.Detail += " Test cleanup: " + err.Error()
 			}
 		}()
-		check.instructions += "\nSave logs, screenshots and diagnostics at the top level of the evidence directory. Its export, web, ios, dist, build and node_modules subdirectories are disposable and removed after the check.\n"
+		check.instructions += "\nSave the commands and their actual output (including git diff --check and its exit code for documentation) in results.log at the top level of the evidence directory. A PASS requires this nonempty log. Redact secrets. The evidence directory's export, web, ios, dist, build and node_modules subdirectories are disposable and removed after the check.\n"
 	}
 	prompt := target.brief() + target.scopeNote(heads) + fmt.Sprintf("Inspect git diff %s..%s. Run ID %s. Evidence directory: %s\n", target.Base, target.Candidate, target.ID, evidence) + check.instructions + verdictRules
 	effort := "medium"
+	schema := reportSchema
 	if check.reviews() {
 		effort = "high"
+		schema = reviewSchema
 	}
 	var answer Report
-	if _, err = target.runAgent(ctx, Assignment{Dir: dir, Role: target.checkRole(check.name), Provider: check.provider, Effort: effort, Prompt: prompt, Schema: reportSchema}, &answer); err != nil {
+	if _, err = target.runAgent(ctx, Assignment{Dir: dir, Role: target.checkRole(check.name), Provider: check.provider, Effort: effort, Prompt: prompt, Schema: schema}, &answer); err != nil {
 		report.Detail = err.Error()
 		return
 	}
@@ -247,10 +250,16 @@ func (target Target) askCheck(ctx context.Context, dir string, check Check, head
 		report.Detail = "no evidence"
 	case answer.Status == verdictPass && testCommandFailed:
 		report.Detail = "test command failed, refusing agent override"
+	case answer.Status == verdictPass && check.name == testsCheck && !hasTestLog(evidence):
+		report.Status = verdictBlocked
+		report.Detail = "missing or empty results.log in " + evidence
 	case answer.Status == verdictPass && missingScreenshot:
 		report.Status = verdictBlocked
 		report.Detail = "no screenshot produced"
 	default:
+		if check.reviews() {
+			answer.applyCommentReview()
+		}
 		answer.Evidence = evidence
 		return answer, true
 	}

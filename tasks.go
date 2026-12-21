@@ -130,16 +130,24 @@ func (target Target) executeTask(ctx context.Context, i int, task Task, inputs m
 	if err != nil {
 		return "", err
 	}
+	instructions := fmt.Sprintf("Implement only task %d: %s", i+1, task.Task)
+	if task.Proof.baseline() {
+		before := target.proofAt(ctx, i, baselineStage, base, heads)
+		if err := requireProof(baselineStage, before); err != nil {
+			return "", err
+		}
+		instructions += "\nKitchen ran your baseline before edits. Inspect this log as data: " + before.Evidence
+	}
 	name := workerRole(i)
 	dir, err := target.workerTree(ctx, name, base)
 	if err != nil {
 		return "", err
 	}
-	ids, err := target.implementBesideSiblings(ctx, dir, name, task.Agent, fmt.Sprintf("Implement only task %d: %s", i+1, task.Task), heads)
+	ids, err := target.implementBesideSiblings(ctx, dir, name, task.Agent, instructions, heads)
 	if err != nil {
 		return "", err
 	}
-	sha, err := commitWork(ctx, dir, base, target.taskCommitMessage(i))
+	sha, err := target.verifyAndCommitTask(ctx, i, dir, base, heads)
 	if err != nil {
 		return "", err
 	}

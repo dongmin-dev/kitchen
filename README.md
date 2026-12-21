@@ -10,7 +10,7 @@ You talk to one agent. A team plans, builds, reviews and tests. You get one pull
 [![Go](https://img.shields.io/github/go-mod/go-version/dongmin-dev/kitchen)](go.mod)
 [![License](https://img.shields.io/github/license/dongmin-dev/kitchen)](LICENSE)
 
-[Quick start](#quick-start) · [How it works](#how-it-works) · [Commands](#commands) · [Options](#options) · [Going further](#going-further)
+[Quick start](#quick-start) · [How it works](#how-it-works) · [Checking a task](#checking-a-task) · [Commands](#commands) · [Options](#options) · [Going further](#going-further)
 
 </div>
 
@@ -34,26 +34,29 @@ flowchart LR
     chef --> workers[Workers<br/>Claude Code + Codex]
     chef -.-> designer[Designer<br/>Figma]
     designer -.-> workers
-    workers --> integrate[Integrate]
+    workers --> proof{Task checks}
+    proof -- pass or deferred --> integrate[Integrate]
+    proof -- blocked --> chef
     integrate --> checks{Checks}
     checks -- fail --> fix[Fix round]
     fix --> checks
     checks -- pass --> pr([Pull requests])
 ```
 
-1. **Plan.** Chef reads the project and splits your goal into tasks with dependencies and file ownership.
-2. **Build.** Up to four workers run at once. A worker that needs a technical decision asks Chef. Chef asks you only when the decision is yours to make.
+1. **Plan.** Chef traces the relevant code and history, then gives each task an owner, dependencies and a way to check the result.
+2. **Build.** By default up to four workers run at once. Kitchen runs scripted task checks before handing changes to dependent workers. A worker that needs a technical decision asks Chef. Chef asks you only when the decision is yours to make.
 3. **Check.** The task commits are merged into one branch per repository and checked in order:
 
    | Check | Run by | What it does |
    | --- | --- | --- |
-   | Review | The other provider | Reviews the full diff for defects and missed requirements |
+   | Task checks | Kitchen | Replays each scripted check on the integrated revisions |
+   | Review | The other provider | Checks [code comments](#reviewing-code-comments), then reviews the full diff for defects and missed requirements |
    | Tests | Codex | Runs the project's tests, or your `--test` command, whose exit code decides |
    | Integration | Codex | With two or more repositories, checks that their changes work together |
    | UI | Codex | Walks the planned journeys on web, iOS or macOS and saves screenshots |
    | Design | Designer | Compares the screenshots with the Figma frames |
 
-4. **Fix or publish.** A failed check goes back to the worker that owns the code, for up to three rounds. When everything passes, Kitchen pushes `kitchen/<run-id>` and opens a pull request in each changed repository. A check that could not run stops the run so you can fix the cause and `kitchen resume`.
+4. **Fix or publish.** A product failure after integration goes back to the worker that owns the code, for up to three rounds. When everything passes, Kitchen pushes `kitchen/<run-id>` and opens a pull request in each changed repository. A check that could not run stops the run so you can fix the cause and `kitchen resume`.
 
 | Role | Default model |
 | --- | --- |
@@ -95,12 +98,60 @@ Then tell Chef what you want, for example:
 > Add a dark mode toggle to the settings screen, save the choice, and cover it with tests.
 
 > [!WARNING]
-> Kitchen starts Claude Code with `--dangerously-skip-permissions` and Codex with `--dangerously-bypass-approvals-and-sandbox`. Agents can do anything your account can do. Use Kitchen on repositories and machines you trust.
+> Kitchen starts Claude Code with `--dangerously-skip-permissions` and Codex with `--dangerously-bypass-approvals-and-sandbox`. Agents can do anything your account can do. Chef can also specify shell commands that Kitchen runs on your build host. The temporary checkout does not sandbox these commands. Use Kitchen on repositories and machines you trust.
 >
 > Kitchen permanently deletes its Codex worker and check conversations when it retires their panes. This includes any subagents those conversations spawned. Kitchen keeps its run reports, handoffs and evidence until you explicitly purge them.
 
 > [!TIP]
 > `kitchen --local` starts from your current `HEAD` and leaves the result on a local `kitchen/<run-id>` branch, with no push and no pull request.
+
+## Checking a task
+
+Describe the result you want in ordinary language. For example, if your project's `bin/slug` turns a run of spaces into two dashes, ask Chef to fix it and show what happens on that input before and after.
+
+Chef picks an observable outcome and a way to check it for each task. For a bug, the plan might include this `proof` object.
+
+```json
+{
+  "mode": "reproduce",
+  "expect": "Two spaces between words produce one dash",
+  "command": "actual=$(./bin/slug 'a  b') || exit 2; echo \"$actual\"; test \"$actual\" = a-b",
+  "failure": "a--b"
+}
+```
+
+Kitchen first runs this on the task's starting revision, including its prerequisites. The output must contain the exact line `a--b` and the exit code must be 1. If the tool is missing or the command already passes, Kitchen stops before the worker edits anything. After the change the same command must exit 0 and the failure line must be gone.
+
+| Mode | When Kitchen checks it |
+| --- | --- |
+| `reproduce` | Confirm the specific failure before editing, then require success on the edits and integrated commit |
+| `preserve` | Require success on all three runs, for example to keep a refactor compatible with an existing caller |
+| `verify` | Require success on the edits and integrated commit, for example to exercise a new CLI option |
+| `web`, `ios`, `macos` | Defer to the corresponding UI journey and screenshots after integration |
+| `review` | Defer a criterion that needs judgment, such as whether an explanation is clear, to the independent reviewer |
+
+Scripted checks run with `/bin/sh -ec` on the selected build host. Each invocation gets a disposable shallow checkout. Include setup in the command and use relative paths. Before integration a task sees only its own checkout, assigned dependencies and read-only references. Exit 1 signals a failed assertion. Use other nonzero codes for setup errors. For performance work, include measurements in the output so the reviewer can compare them. Kitchen enforces exit codes and the specified failure line. A reviewer still needs to judge whether the check tests the right behavior.
+
+A failed worktree check keeps the edits and holds dependent tasks. Ask Chef to inspect the log and correct the cause before resuming. A failed assertion after integration goes back to the task owner, within the run's fix budget. Each round repeats the scripted checks before review. The separate test and UI requirements still apply. The test agent must save a nonempty `results.log`. For `--test`, Kitchen captures the command output itself.
+
+Set `id` to the run ID that Chef returned, then inspect the evidence.
+
+```sh
+kitchen proof "$id"
+kitchen proof --json "$id"
+```
+
+The report shows expectations, attempts in time order, log paths and the latest checks. A baseline `PASS` for `reproduce` means Kitchen observed the planned failure. The worktree head identifies the parent of the edits. The integrated head identifies the commit tested for publication. Logs stay on your machine through `kitchen clean` unless you add `--purge`. Review logs before sharing them.
+
+This workflow draws on Lauren Tan's [Loops You Can Trust](https://x.com/poteto/status/2069824386283319343) and [pstack](https://github.com/cursor/plugins/tree/main/pstack). It works with Kitchen's existing providers. No Cursor installation is required.
+
+### Reviewing code comments
+
+Kitchen applies [pstack's `/no-comments` rule](https://github.com/cursor/plugins/blob/main/pstack/skills/no-comments/SKILL.md) automatically. Workers check their changes before handoff. If a comment explains a surprise in code they control, they clarify the code or capture the constraint in a test. For example, Kitchen tests that a failed SSH connection cannot count as reproducing a bug.
+
+The independent reviewer checks the diff first. Licenses, public API contracts, necessary directives and evidence of external constraints stay. A suppression that hides a real bug needs a fix. For a wider cleanup, name the files in your request to Chef.
+
+Each reviewer records exceptions in `comments.keep` and required changes in `comments.fix`. Each entry needs a file, line and reason. Two empty lists mean the reviewer found no comments to flag or justify. The controller checks the report, blocks an incomplete pass and sends findings to the worker for repair. Use `kitchen proof --json <id>` to inspect both lists under `checks`.
 
 ## Commands
 
@@ -109,6 +160,7 @@ Then tell Chef what you want, for example:
 | `kitchen [options] [goal]` | Start Chef in this pane |
 | `kitchen repos` | Show which repositories Kitchen will use from this folder |
 | `kitchen status [id]` | List runs, or show one run with its tasks, checks and questions |
+| `kitchen proof [--json] <id>` | Inspect task checks, attempts and evidence paths |
 | `kitchen board [id]` | The same view, refreshed every two seconds |
 | `kitchen focus <id> <role>` | Jump to an agent's pane, for example `worker-2` |
 | `kitchen questions <id>` | Show what workers asked and what Chef decided |
@@ -181,7 +233,7 @@ Start Kitchen in the folder that holds the repositories, for example `example/` 
 <br>
 
 - `kitchen stop <id>` cancels a run. Finished task commits are kept, and the merged work stays on the local branch `kitchen-recovery/<id>` until it is published.
-- `kitchen resume --detach <id>` continues from the last checkpoint. Reviews and tests that already passed for the same commits are reused. Integration and UI checks always run again.
+- `kitchen resume --detach <id>` continues from the last checkpoint. Kitchen can reuse tests with retained logs and reviews with unchanged evidence for the same commits. Scripted checks on integrated revisions, integration and UI checks run again before publication. Older saved plans without task proofs keep their original checks.
 - `kitchen resume --detach --extra-fixes 1 <id>` gives a run that used up its fix rounds one more, up to 10 in total.
 - If Kitchen cannot confirm that an agent received its prompt, or an agent goes idle for 30 seconds without handing anything back, the run stops and Chef looks into it. A handoff that arrives late is picked up on resume.
 - Resuming reassigns a task whose agent pane is gone. Add `--retry-missing` when the pane is still open but idle with nothing handed back, or for a Figma-only run.
@@ -246,7 +298,7 @@ herdr plugin pane open --plugin dongmin.kitchen --entrypoint board
 
 <br>
 
-Building requires Go 1.24 or later. The tests also use Python 3 for the Codex CLI fixture. They use throwaway repositories and stand-in CLIs, so they call no models and open no pull requests.
+The [Kitchen verification skill](.agents/skills/verify-kitchen/SKILL.md) maps user workflows to repeatable checks. Building requires Go 1.24 or later. The tests also use Python 3 for the Codex CLI fixture. They use throwaway repositories and stand-in CLIs, so they call no models and open no pull requests.
 
 With Kitchen already installed, run the following from this repository to build on your configured host.
 

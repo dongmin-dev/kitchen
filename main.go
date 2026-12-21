@@ -31,6 +31,7 @@ const usage = `Kitchen · autonomous development
   kitchen answer [--share worker-2,designer|all] id question-id   answer on stdin
   kitchen wait id                 wait for a result or a status update
   kitchen status [id]             list runs or show a run and its evidence
+  kitchen proof [--json] id       show task expectations, every attempt and check logs
   kitchen focus id role            jump to a live agent in Herdr
   kitchen board [id]              live run list or individual agent progress
   kitchen resume [--detach] [--extra-fixes N] [--retry-missing] id    resume an interrupted or blocked run
@@ -217,6 +218,9 @@ func printStatus(id string) error {
 		}
 	}
 	run.printTasks()
+	if run.Plan != nil && len(run.Plan.Tasks) > 0 {
+		fmt.Println("evidence: kitchen proof", run.ID)
+	}
 	for _, report := range run.Reports {
 		fmt.Printf("  %s  %s  %s\n", report.label(), report.Status, report.Detail)
 	}
@@ -699,6 +703,8 @@ func cli(ctx context.Context, commandLine []string) error {
 		return printStatus(args[0])
 	case name == "focus" && len(args) == 2:
 		return focusAgent(ctx, args[0], args[1])
+	case name == "proof":
+		return proofCLI(args)
 	case name == "questions" && len(args) == 1:
 		run, err := loadRun(args[0])
 		if err != nil {

@@ -167,6 +167,10 @@ case "$prompt" in
   test -s a && test -s b
   echo "recheck $3" >> "$TRACE"
   if [ "$MODE" = late-change ]; then echo "decision applied" > a; fi ;;
+ *"Implement only task 1: fix slug spacing"*)
+   sed 's/| tr /| tr -s /' bin/slug > updated
+   cat updated > bin/slug
+   rm updated ;;
  *"Implement only task 1:"*) echo "worker1 $agent" >> "$TRACE"; echo a > a ;;
  *"Implement only task 2:"*)
   echo "worker2 $agent" >> "$TRACE"
@@ -175,15 +179,29 @@ case "$prompt" in
    printf '%s' "$prompt" | grep -q 'figma.com/design/fixture/UI'
   fi
   if [ "${MODE:-}" = "worker-error" ]; then printf '%s\n' '{"status":"BLOCKED","detail":"fixture unavailable"}' > "$out"; exit 0; fi
+  if [ "$MODE" = comments ]; then
+    mkdir bin
+    printf '%s\n' '#!/bin/sh' '# Print b' 'echo b' > bin/label
+    chmod +x bin/label
+  fi
   if [ "${MODE:-}" = "conflict" ]; then echo b > a; else echo b > b; fi ;;
  *"Implement only task "[3-9]":"*)
   task_id=$(printf '%s' "$prompt" | sed -n 's/.*Implement only task \([3-9]\):.*/\1/p')
   echo task > "module-$task_id" ;;
  *"Resolve ONLY"*) echo both > a ;;
- *"Correct the following"*) echo fix >> "$TRACE"; echo corrected > fixed ;;
+ *"Correct the following"*)
+  echo fix >> "$TRACE"
+  if [ "$MODE" = comments ]; then
+    printf '%s\n' '#!/bin/sh' 'echo b' > bin/label
+  else
+    echo corrected > fixed
+  fi ;;
  *"Independently review"*)
   echo "review $agent" >> "$TRACE"
-  test -s a
+  if [ "$MODE" != missing-comments ]; then
+    reply='{"status":"PASS","detail":"fixture evidence","comments":{"keep":[],"fix":[]}}'
+  fi
+  if [ -x bin/slug ]; then test "$(./bin/slug 'a  b')" = a-b; else test -s a; fi
   if [ "${MODE:-}" != conflict ]; then test -s b; fi
   case "${MODE:-}" in
    broken) reply='{"status":"FAIL","detail":"defect"}' ;;
@@ -193,6 +211,11 @@ case "$prompt" in
    skip) reply='{"status":"SKIPPED","detail":"not exercised"}' ;;
    error) reply='{"status":"ERROR","detail":"tool failed"}' ;;
    corrupt) reply='{"status":"PASS"}' ;;
+   comments)
+     test "$(bin/label)" = b
+     fix='[]'
+     if grep -q '^# Print b' bin/label; then fix='[{"path":"bin/label","line":2,"reason":"remove narration"}]'; fi
+     reply='{"status":"PASS","detail":"label prints b","comments":{"keep":[{"path":"bin/label","line":1,"reason":"shebang selects sh"}],"fix":'$fix'}}' ;;
   esac ;;
  *"Actually walk this flow:"*)
   if [ "$MODE" = design ] || [ "$MODE" = askdesign ] || [ "$MODE" = visual-fix ] || [ "${MODE#late}" != "$MODE" ];then
@@ -201,9 +224,12 @@ case "$prompt" in
   fi ;;
  *"Inspect git diff"*)
    echo tests >> "$TRACE"
+   dest=$(sed -n 's/^Inspect git diff .*Evidence directory: //p' "$task")
    case "$MODE" in
+    no-log) : ;;
+    empty-log) : > "$dest/results.log" ;;
+    linked-log) ln -s "$TRACE" "$dest/results.log" ;;
     outputs-*)
-      dest=$(sed -n 's/^Inspect git diff .*Evidence directory: //p' "$task")
       scratch=$(sed -n 's/^Disposable build directory: //p' "$task")
       test -d "$scratch" && test -d "$dest"
       for output in "$scratch/dist" "$dest/web" "$dest/export" "$dest/ios"; do
@@ -212,6 +238,7 @@ case "$prompt" in
       done
       echo diagnostic > "$dest/results.log"
       if [ "$MODE" = outputs-fail ];then reply='{"status":"FAIL","detail":"failure with log"}';fi ;;
+    *) git status --short --branch > "$dest/results.log" ;;
    esac ;;
  *) exit 29 ;;
 esac

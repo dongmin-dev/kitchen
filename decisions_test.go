@@ -68,8 +68,8 @@ func TestDecisionDuringParallelBuild(t *testing.T) {
 	config, _, err := chefOptions(t.Context(), []string{"--local", "--jobs", "2"})
 	must(t, err)
 	plan := Plan{Title: "Decision flow", Acceptance: "verify", Tasks: []Task{
-		{Agent: "claude", Task: "write a"}, {Agent: "codex", Task: "write b"}, {Agent: "claude", Task: "unrelated"},
-		{Agent: "codex", Task: "consumer", After: []int{1}}, {Agent: "claude", Task: "transitive", After: []int{4}},
+		{Agent: "claude", Task: "write a", Proof: reviewProof("write a")}, {Agent: "codex", Task: "write b", Proof: reviewProof("write b")}, {Agent: "claude", Task: "unrelated", Proof: reviewProof("unrelated")},
+		{Agent: "codex", Task: "consumer", Proof: reviewProof("consumer"), After: []int{1}}, {Agent: "claude", Task: "transitive", Proof: reviewProof("transitive"), After: []int{4}},
 	}}
 	run, err := createRun(t.Context(), config, Request{"test", plan})
 	must(t, err)

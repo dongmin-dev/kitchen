@@ -70,13 +70,17 @@ case "$prompt" in
     cp a module-4 ;;
   *"Correct the following"*) test "$here" = 'two words'; test -s ../one/a; echo fix >> "$TRACE"; echo repaired > fixed ;;
   *"Independently review"*)
+    reply='{"status":"PASS","detail":"fixture evidence","comments":{"keep":[],"fix":[]}}'
     test -f ../one/a
     if [ "$MODE" != project-only ]; then test -f '../two words/b'; fi
     echo "review $here $agent" >> "$TRACE"
     if [ "$MODE" = project-review ] && [ "$here" = 'two words' ] && [ ! -s fixed ]; then
       reply='{"status":"FAIL","detail":"README is wrong"}'
     fi ;;
-  *"Inspect git diff"*) echo "tests $here" >> "$TRACE" ;;
+  *"Inspect git diff"*)
+    dest=$(sed -n 's/^Inspect git diff .*Evidence directory: //p' "$1")
+    git status --short --branch > "$dest/results.log"
+    echo "tests $here" >> "$TRACE" ;;
   *) exit 29 ;;
 esac
 printf '%s\n' "$reply"

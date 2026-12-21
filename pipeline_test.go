@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -96,6 +97,72 @@ func TestMixedAndFix(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestNoCommentsRoutesFindingToOwner(t *testing.T) {
+	fixture(t, "comments")
+	run, err := startRun(t, "--local")
+	must(t, err)
+	if run.Round != 1 || gitOutput(t, "show", run.resultBranch()+":bin/label") != "#!/bin/sh\necho b" {
+		t.Fatal("expected one repair that preserved the shebang", run.Reports)
+	}
+	worker := prompts(t, run, "worker-2")
+	if len(worker) != 2 || !strings.Contains(worker[1], "bin/label:2") || len(prompts(t, run, "worker-1")) != 1 {
+		t.Fatal("comment finding did not reach the owner")
+	}
+	for _, role := range []string{"worker-1", "worker-2", "r0-review-claude", "r0-review-codex", "r1-review-claude", "r1-review-codex"} {
+		turns := prompts(t, run, role)
+		if len(turns) == 0 {
+			t.Fatal("missing assignment", role)
+		}
+		for _, turn := range turns {
+			if !strings.Contains(turn, noCommentsRule) {
+				t.Fatal("missing comment policy", role)
+			}
+			if isCheck(role) && (!strings.Contains(turn, "Schema: "+reviewSchema+"\n") || !json.Valid([]byte(reviewSchema))) {
+				t.Fatal("missing or invalid review schema", role)
+			}
+		}
+	}
+	var proof strings.Builder
+	must(t, run.writeProof(&proof, false))
+	if !strings.Contains(proof.String(), "/no-comments · kept bin/label:1 shebang") {
+		t.Fatal("lost reason for keeping the directive", proof.String())
+	}
+}
+
+func TestNoCommentsRequiresReview(t *testing.T) {
+	fixture(t, "missing-comments")
+	run, err := startRun(t, "--local", "--workers", "claude")
+	if err == nil || run.Phase != phaseBlocked || !strings.Contains(run.Problem, "/no-comments") || run.Round != 0 {
+		t.Fatal("accepted an unchecked diff or spent a fix", err, run.Reports)
+	}
+	t.Setenv("MODE", "")
+	must(t, runController(t.Context(), run))
+	if latest := reloaded(t, run); latest.Phase != phaseDone || latest.Round != 0 {
+		t.Fatal(latest.Reports)
+	}
+}
+
+func TestNoCommentsInvalidatesIncompletePasses(t *testing.T) {
+	review := Check{name: reviewCheck(codex)}
+	for _, audit := range []*CommentReview{
+		nil, {}, {Keep: []CommentNote{}}, {Fix: []CommentNote{}},
+		{Keep: []CommentNote{{"../other", 1, "license"}}, Fix: []CommentNote{}},
+		{Keep: []CommentNote{{"main.go", 0, "license"}}, Fix: []CommentNote{}},
+		{Keep: []CommentNote{{"main.go", 1, " "}}, Fix: []CommentNote{}},
+		{Keep: []CommentNote{}, Fix: []CommentNote{{"main.go", 3, "remove narration"}}},
+	} {
+		report := Report{Name: review.name, Status: verdictPass, Detail: "checked diff", Comments: audit}
+		if (Target{}).evidenceAvailable(review, report) {
+			t.Fatal("reused an invalid review", audit)
+		}
+		report.applyCommentReview()
+		if report.Status == verdictPass {
+			t.Fatal("accepted an invalid review", audit)
+		}
+	}
+}
+
 func TestStops(t *testing.T) {
 	for _, mode := range []string{"blocked", "skip", "error", "dialog", "corrupt", "dirty", "ui", "broken"} {
 		t.Run(mode, func(t *testing.T) {
@@ -138,6 +205,15 @@ func TestRealCommandCannotFalsePass(t *testing.T) {
 	if err == nil || run.Phase != "blocked" || !strings.Contains(run.Problem, "override") {
 		t.Fatal(run)
 	}
+	for _, report := range run.Reports {
+		if report.Name == testsCheck {
+			if info, err := os.Lstat(report.Evidence); err != nil || !info.Mode().IsRegular() {
+				t.Fatal("missing command log", report)
+			}
+			return
+		}
+	}
+	t.Fatal("missing test report")
 }
 func TestConflict(t *testing.T) {
 	fixture(t, "conflict")
@@ -259,7 +335,7 @@ func dispatchTestRun(t *testing.T, opts ...string) (*Run, error) {
 	must(t, err)
 	repo := gitOutput(t, "rev-parse", "--show-toplevel")
 	t.Setenv("KITCHEN_SESSION", toJSON(ChefSession{Root: repo, Config: config}))
-	plan := Plan{Title: "Two tasks", Acceptance: "verify both files", Tasks: []Task{{Agent: "claude", Task: "write a"}, {Agent: "codex", Task: "write b"}}}
+	plan := Plan{Title: "Two tasks", Acceptance: "verify both files", Tasks: []Task{{Agent: "claude", Task: "write a", Proof: reviewProof("write a")}, {Agent: "codex", Task: "write b", Proof: reviewProof("write b")}}}
 	if os.Getenv("MODE") == "ui" {
 		plan.Web = "open home"
 	}

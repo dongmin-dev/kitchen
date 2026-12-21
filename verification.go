@@ -15,6 +15,18 @@ import (
 	"time"
 )
 
+func hasTestLog(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	log, err := os.Lstat(filepath.Join(dir, "results.log"))
+	return err == nil && log.Mode().IsRegular() && log.Size() > 0
+}
+
 func (target Target) cachedCheck(ctx context.Context, check Check) Report {
 	if check.walksUI() {
 		return target.runCheck(ctx, check)
@@ -26,7 +38,7 @@ func (target Target) cachedCheck(ctx context.Context, check Check) Report {
 	key := sha256.Sum256([]byte(toJSON([]any{version, directions, target.Name, target.Base, target.Candidate, target.candidateHeads(), target.Plan, target.Clarifications, target.Config, target.Goal, check.instructions, check.provider, check.name})))
 	path := target.path(fmt.Sprintf("pass-%x.json", key))
 	var report Report
-	if data, err := os.ReadFile(path); err == nil && decodeStrict(data, &report) == nil && report.Repo == target.Name && report.Name == check.name && report.Status == verdictPass && report.Detail != "" {
+	if data, err := os.ReadFile(path); err == nil && decodeStrict(data, &report) == nil && report.Repo == target.Name && report.Name == check.name && report.Status == verdictPass && report.Detail != "" && target.evidenceAvailable(report) {
 		fmt.Println("  ↻", target.label()+check.name, "already passed for", target.Candidate[:8])
 		return report
 	}
@@ -38,6 +50,17 @@ func (target Target) cachedCheck(ctx context.Context, check Check) Report {
 	}
 	return report
 }
+func (target Target) evidenceAvailable(report Report) bool {
+	if report.Name != testsCheck {
+		return true
+	}
+	if target.Config.TestCommand == "" {
+		return hasTestLog(report.Evidence)
+	}
+	info, err := os.Lstat(report.Evidence)
+	return err == nil && info.Mode().IsRegular()
+}
+
 func screenshots(dir string) []string {
 	var paths []string
 	if dir == "" {

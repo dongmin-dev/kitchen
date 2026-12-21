@@ -188,7 +188,7 @@ func TestSevenWorkersRetainOnlyTwo(t *testing.T) {
 	must(t, err)
 	plan := Plan{Title: "Seven workers", Acceptance: "all modules"}
 	for i := 0; i < 7; i++ {
-		plan.Tasks = append(plan.Tasks, Task{Agent: "claude", Task: "write one module"})
+		plan.Tasks = append(plan.Tasks, Task{Agent: "claude", Task: "write one module", Proof: reviewProof("write one module")})
 	}
 	run, err := createRun(t.Context(), config, Request{"seven", plan})
 	must(t, err)

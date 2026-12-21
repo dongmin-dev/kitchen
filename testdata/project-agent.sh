@@ -76,7 +76,10 @@ case "$prompt" in
     if [ "$MODE" = project-review ] && [ "$here" = 'two words' ] && [ ! -s fixed ]; then
       reply='{"status":"FAIL","detail":"README is wrong"}'
     fi ;;
-  *"Inspect git diff"*) echo "tests $here" >> "$TRACE" ;;
+  *"Inspect git diff"*)
+    dest=$(sed -n 's/^Inspect git diff .*Evidence directory: //p' "$1")
+    git status --short --branch > "$dest/results.log"
+    echo "tests $here" >> "$TRACE" ;;
   *) exit 29 ;;
 esac
 printf '%s\n' "$reply"

@@ -48,8 +48,8 @@ func designRun(t *testing.T, mode string) *Run {
 	config, _, err := chefOptions(t.Context(), []string{"--local", "--figma", "--jobs", "2"})
 	must(t, err)
 	plan := Plan{Title: "Dependent", Acceptance: "verify", Design: "fixture UI", Web: "inspect", Tasks: []Task{
-		{Agent: "codex", Task: "logic"},
-		{Agent: "claude", Task: "UI", After: []int{1}, NeedsDesign: true},
+		{Agent: "codex", Task: "logic", Proof: reviewProof("logic")},
+		{Agent: "claude", Task: "UI", Proof: reviewProof("UI"), After: []int{1}, NeedsDesign: true},
 	}}
 	run, err := createRun(t.Context(), config, Request{"goal", plan})
 	must(t, err)
@@ -81,7 +81,7 @@ func TestInvalidFigmaBlocksConsumer(t *testing.T) {
 }
 func TestPlanValidation(t *testing.T) {
 	run := Run{Config: Config{Workers: "mixed", MaxParallel: 1}}
-	plan := Plan{Title: "title", Acceptance: "requirements", Tasks: []Task{{Agent: "claude", Task: "first"}, {Agent: "codex", Task: "second", After: []int{1}}}}
+	plan := Plan{Title: "title", Acceptance: "requirements", Tasks: []Task{{Agent: "claude", Task: "first", Proof: reviewProof("first")}, {Agent: "codex", Task: "second", Proof: reviewProof("second"), After: []int{1}}}}
 	must(t, run.setPlan(plan))
 	for _, n := range []int{-1, 0, 2, 3} {
 		plan.Tasks[1].After = []int{n}

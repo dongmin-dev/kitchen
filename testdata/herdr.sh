@@ -167,6 +167,10 @@ case "$prompt" in
   test -s a && test -s b
   echo "recheck $3" >> "$TRACE"
   if [ "$MODE" = late-change ]; then echo "decision applied" > a; fi ;;
+ *"Implement only task 1: fix slug spacing"*)
+   sed 's/| tr /| tr -s /' bin/slug > updated
+   cat updated > bin/slug
+   rm updated ;;
  *"Implement only task 1:"*) echo "worker1 $agent" >> "$TRACE"; echo a > a ;;
  *"Implement only task 2:"*)
   echo "worker2 $agent" >> "$TRACE"
@@ -183,7 +187,7 @@ case "$prompt" in
  *"Correct the following"*) echo fix >> "$TRACE"; echo corrected > fixed ;;
  *"Independently review"*)
   echo "review $agent" >> "$TRACE"
-  test -s a
+  if [ -x bin/slug ]; then test "$(./bin/slug 'a  b')" = a-b; else test -s a; fi
   if [ "${MODE:-}" != conflict ]; then test -s b; fi
   case "${MODE:-}" in
    broken) reply='{"status":"FAIL","detail":"defect"}' ;;
@@ -201,9 +205,12 @@ case "$prompt" in
   fi ;;
  *"Inspect git diff"*)
    echo tests >> "$TRACE"
+   dest=$(sed -n 's/^Inspect git diff .*Evidence directory: //p' "$task")
    case "$MODE" in
+    no-log) : ;;
+    empty-log) : > "$dest/results.log" ;;
+    linked-log) ln -s "$TRACE" "$dest/results.log" ;;
     outputs-*)
-      dest=$(sed -n 's/^Inspect git diff .*Evidence directory: //p' "$task")
       scratch=$(sed -n 's/^Disposable build directory: //p' "$task")
       test -d "$scratch" && test -d "$dest"
       for output in "$scratch/dist" "$dest/web" "$dest/export" "$dest/ios"; do
@@ -212,6 +219,7 @@ case "$prompt" in
       done
       echo diagnostic > "$dest/results.log"
       if [ "$MODE" = outputs-fail ];then reply='{"status":"FAIL","detail":"failure with log"}';fi ;;
+    *) git status --short --branch > "$dest/results.log" ;;
    esac ;;
  *) exit 29 ;;
 esac

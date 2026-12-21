@@ -29,7 +29,7 @@ test "$6" = --append-system-prompt
 [[ "$9" = *asyncRewake* ]]
 echo chef >> "$TRACE"
 r=$("$KITCHEN_CLI" dispatch <<'REQUEST'
-{"goal":"exercise one project","plan":{"title":"Protocol","acceptance":"verify a complete round trip","tasks":[{"repo":"one","agent":"claude","task":"define protocol"},{"repo":"two words","agent":"codex","task":"consume it","after":[1]},{"repo":"zeta","agent":"claude","task":"forward it","after":[2]},{"repo":"one","agent":"codex","task":"verify reply","after":[3]}],"web":"","ios":"","macos":""}}
+{"goal":"exercise one project","plan":{"title":"Protocol","acceptance":"verify a complete round trip","tasks":[{"repo":"one","agent":"claude","task":"define protocol","proof":{"mode":"review","expect":"define protocol"}},{"repo":"two words","agent":"codex","task":"consume it","proof":{"mode":"review","expect":"consume it"},"after":[1]},{"repo":"zeta","agent":"claude","task":"forward it","proof":{"mode":"review","expect":"forward it"},"after":[2]},{"repo":"one","agent":"codex","task":"verify reply","proof":{"mode":"review","expect":"verify reply"},"after":[3]}],"web":"","ios":"","macos":""}}
 REQUEST
 )
 id=$(echo "$r" | head -1 | awk '{print $2}')

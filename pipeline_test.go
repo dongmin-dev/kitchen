@@ -138,6 +138,15 @@ func TestRealCommandCannotFalsePass(t *testing.T) {
 	if err == nil || run.Phase != "blocked" || !strings.Contains(run.Problem, "override") {
 		t.Fatal(run)
 	}
+	for _, report := range run.Reports {
+		if report.Name == testsCheck {
+			if info, err := os.Lstat(report.Evidence); err != nil || !info.Mode().IsRegular() {
+				t.Fatal("missing command log", report)
+			}
+			return
+		}
+	}
+	t.Fatal("missing test report")
 }
 func TestConflict(t *testing.T) {
 	fixture(t, "conflict")
@@ -259,7 +268,7 @@ func dispatchTestRun(t *testing.T, opts ...string) (*Run, error) {
 	must(t, err)
 	repo := gitOutput(t, "rev-parse", "--show-toplevel")
 	t.Setenv("KITCHEN_SESSION", toJSON(ChefSession{Root: repo, Config: config}))
-	plan := Plan{Title: "Two tasks", Acceptance: "verify both files", Tasks: []Task{{Agent: "claude", Task: "write a"}, {Agent: "codex", Task: "write b"}}}
+	plan := Plan{Title: "Two tasks", Acceptance: "verify both files", Tasks: []Task{{Agent: "claude", Task: "write a", Proof: reviewProof("write a")}, {Agent: "codex", Task: "write b", Proof: reviewProof("write b")}}}
 	if os.Getenv("MODE") == "ui" {
 		plan.Web = "open home"
 	}

@@ -54,9 +54,9 @@ func projectFixture(t *testing.T, mode string, remote bool) Project {
 
 func projectPlan() Plan {
 	return Plan{Title: "Shared protocol", Acceptance: "the protocol must agree", Tasks: []Task{
-		{Repo: "one", Agent: "claude", Task: "define protocol", Paths: []string{"README"}},
-		{Repo: "two words", Agent: "codex", Task: "consume protocol", After: []int{1}, Paths: []string{"README"}},
-		{Repo: "zeta", Agent: "claude", Task: "forward result", After: []int{2}},
+		{Repo: "one", Agent: "claude", Task: "define protocol", Proof: reviewProof("define protocol"), Paths: []string{"README"}},
+		{Repo: "two words", Agent: "codex", Task: "consume protocol", Proof: reviewProof("consume protocol"), After: []int{1}, Paths: []string{"README"}},
+		{Repo: "zeta", Agent: "claude", Task: "forward result", Proof: reviewProof("forward result"), After: []int{2}},
 	}}
 }
 
@@ -101,7 +101,7 @@ func TestProjectDiscoveryAndScope(t *testing.T) {
 	project := projectFixture(t, "project", false)
 	role := project.chefPrompt("default", 4)
 	line, _, _ := strings.Cut(strings.SplitN(role, "Plan schema: ", 2)[1], "\n3. ")
-	if !json.Valid([]byte(line)) || !strings.Contains(role, `"required":["repo","agent","task"]`) || strings.Contains(role, "notes") {
+	if !json.Valid([]byte(line)) || !strings.Contains(role, `"required":["repo","agent","task","proof"]`) || strings.Contains(role, "notes") {
 		t.Fatal("unexpected project schema", role)
 	}
 	must(t, os.Mkdir("one/sub", 0700))
@@ -146,7 +146,7 @@ func TestProjectDiscoveryAndScope(t *testing.T) {
 func TestProjectChain(t *testing.T) {
 	project := projectFixture(t, "project-chain", false)
 	plan := projectPlan()
-	plan.Tasks = append(plan.Tasks, Task{Repo: "one", Agent: "codex", Task: "round trip", After: []int{3}})
+	plan.Tasks = append(plan.Tasks, Task{Repo: "one", Agent: "codex", Task: "round trip", Proof: reviewProof("round trip"), After: []int{3}})
 	run := projectRun(t, project, plan, "--local", "--jobs", "2")
 	must(t, runController(t.Context(), run))
 	run = reloaded(t, run)
@@ -484,9 +484,9 @@ func TestProjectSharedConflict(t *testing.T) {
 	project := projectFixture(t, "project-conflict", false)
 	plan := projectPlan()
 	plan.Tasks = append(plan.Tasks[:1],
-		Task{Repo: "one", Agent: "codex", Task: "parallel variant"},
-		Task{Repo: "two words", Agent: "claude", Task: "first consumer", After: []int{1, 2}},
-		Task{Repo: "zeta", Agent: "codex", Task: "second consumer", After: []int{2, 1}},
+		Task{Repo: "one", Agent: "codex", Task: "parallel variant", Proof: reviewProof("parallel variant")},
+		Task{Repo: "two words", Agent: "claude", Task: "first consumer", Proof: reviewProof("first consumer"), After: []int{1, 2}},
+		Task{Repo: "zeta", Agent: "codex", Task: "second consumer", Proof: reviewProof("second consumer"), After: []int{2, 1}},
 	)
 	run := projectRun(t, project, plan, "--local", "--jobs", "4")
 	must(t, runController(t.Context(), run))

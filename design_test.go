@@ -30,11 +30,11 @@ func TestFigmaOnlyPlan(t *testing.T) {
 		func(plan *Plan, config *Config) { config.RequiredUI = "web" },
 		func(plan *Plan, config *Config) { config.TestCommand = "false" },
 		func(plan *Plan, config *Config) {
-			plan.Tasks = []Task{{Agent: "codex", Task: "build"}}
+			plan.Tasks = []Task{{Agent: "codex", Task: "build", Proof: reviewProof("build")}}
 			plan.Web = "home"
 		},
 		func(plan *Plan, config *Config) {
-			plan.Tasks = []Task{{Agent: "codex", Task: "build", NeedsDesign: true}}
+			plan.Tasks = []Task{{Agent: "codex", Task: "build", Proof: reviewProof("build"), NeedsDesign: true}}
 		},
 	} {
 		plan, run := figmaPlan(), &Run{}

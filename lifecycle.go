@@ -195,8 +195,6 @@ func (run *Run) settlePendingHandoff(ctx context.Context, panel *Panel, retryMis
 	case panel.Role == designerRole && run.designTarget().Candidate == "":
 		err = run.saveLateDesign(ctx, *panel, handoff)
 	}
-	// Consume a late PASS that failed proof. Keep the edits for the next
-	// worker turn instead of retrying the stale result on every resume.
 	if err != nil && !errors.Is(err, errProofRejected) {
 		return err
 	}
@@ -228,7 +226,7 @@ func (run *Run) commitLateWork(ctx context.Context, panel Panel, handoff []byte)
 		return err
 	}
 	if run.TaskCommits[task] == "" && target.Candidate == "" {
-		sha, err := target.commitTask(ctx, task, panel.Dir, panel.BaseRevision, panel.Siblings)
+		sha, err := target.verifyAndCommitTask(ctx, task, panel.Dir, panel.BaseRevision, panel.Siblings)
 		if err != nil {
 			return err
 		}

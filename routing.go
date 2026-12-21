@@ -142,7 +142,7 @@ func (run *Run) runChecks(ctx context.Context) []Report {
 		if target.ReadOnly {
 			continue
 		}
-		evidence, err := target.reviewEvidence()
+		evidence, err := target.reviewProofPaths()
 		if err != nil {
 			return append(results, Report{Repo: target.Name, Name: "evidence", Status: verdictBlocked, Detail: err.Error()})
 		}

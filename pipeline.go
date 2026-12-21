@@ -138,7 +138,6 @@ func (target Target) runCheck(ctx context.Context, check Check) (report Report) 
 	}
 	if check.name == testsCheck && target.Config.TestCommand != "" {
 		log, err := target.runTestCommand(ctx, dir)
-		// Keep the controller's log even if the diagnostic agent cannot classify the failure.
 		defer func() { report.Evidence = log }()
 		switch {
 		case log == "":

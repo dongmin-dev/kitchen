@@ -147,7 +147,7 @@ func (target Target) executeTask(ctx context.Context, i int, task Task, inputs m
 	if err != nil {
 		return "", err
 	}
-	sha, err := target.commitTask(ctx, i, dir, base, heads)
+	sha, err := target.verifyAndCommitTask(ctx, i, dir, base, heads)
 	if err != nil {
 		return "", err
 	}

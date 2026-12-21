@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-// Proof is fixed at dispatch. Workers can change the implementation, never
-// the command that decides whether a dependent task may consume it.
 type Proof struct {
 	Mode    string `json:"mode"`
 	Expect  string `json:"expect"`
@@ -72,9 +70,7 @@ const (
 
 func proofName(i int) string { return fmt.Sprintf("proof-%d", i+1) }
 
-// Keep the product's exit code separate from SSH, unpacking and setup errors.
-// A broken builder must never count as reproducing a bug.
-const proofRunner = `code=0
+const captureProofExit = `code=0
 /bin/sh -ec "$1" >&2 || code=$?
 printf '%s\n' "$code"`
 
@@ -169,14 +165,14 @@ func (target Target) runProof(ctx context.Context, i int, stage proofStage, dir,
 		report.Detail = err.Error()
 		return
 	}
-	var code bytes.Buffer
+	var commandExit bytes.Buffer
 	job := buildJob{dir: dir, host: target.Config.BuildHost, workspace: &workspace,
-		args: []string{"/bin/sh", "-c", proofRunner, "proof", proof.Command}, stdout: &code, stderr: log}
+		args: []string{"/bin/sh", "-c", captureProofExit, "proof", proof.Command}, stdout: &commandExit, stderr: log}
 	if err := job.run(ctx); err != nil {
 		report.Detail = err.Error()
 		return
 	}
-	exit, err := strconv.Atoi(strings.TrimSpace(code.String()))
+	exit, err := strconv.Atoi(strings.TrimSpace(commandExit.String()))
 	if err != nil || exit < 0 || exit > 255 {
 		report.Detail = "builder did not return a valid proof exit code"
 		return
@@ -196,8 +192,7 @@ func requireProof(stage proofStage, report Report) error {
 	return fmt.Errorf("%w: %s %s %s: %s (log %s)", errProofRejected, report.label(), stage, report.Status, report.Detail, report.Evidence)
 }
 
-// This is the only path for accepting initial work, including late handoffs.
-func (target Target) commitTask(ctx context.Context, i int, dir, base string, heads map[string]string) (string, error) {
+func (target Target) verifyAndCommitTask(ctx context.Context, i int, dir, base string, heads map[string]string) (string, error) {
 	if target.Plan.Tasks[i].Proof.scripted() {
 		if err := requireProof(workStage, target.runProof(ctx, i, workStage, dir, base, heads)); err != nil {
 			return "", err

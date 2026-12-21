@@ -10,8 +10,6 @@ import (
 	"strings"
 )
 
-// Each attempt has its own atomic record so simultaneous workers and later
-// retries never overwrite one another's evidence.
 func (run *Run) proofRecords() ([]proofRecord, error) {
 	files, err := os.ReadDir(run.dir)
 	if err != nil {
@@ -114,9 +112,7 @@ func proofCLI(args []string) error {
 	return run.writeProof(os.Stdout, *asJSON)
 }
 
-// Give reviewers only their repository's current evidence. Logs can be large
-// and contain untrusted product output, so keep them out of the prompt.
-func (target Target) reviewEvidence() (string, error) {
+func (target Target) reviewProofPaths() (string, error) {
 	latest := map[string]map[proofStage]string{}
 	for i, task := range target.Plan.Tasks {
 		if task.Repo == target.Name && task.Proof.scripted() {

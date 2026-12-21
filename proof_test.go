@@ -63,7 +63,9 @@ func TestProofStopsDependentUntilResume(t *testing.T) {
 
 func TestProofReplaysAtIntegration(t *testing.T) {
 	fixture(t, "")
-	run := proofRun(t, `{"mode":"reproduce","expect":"reads a even with b","failure":"broken","command":"if ! test -s a || (test -s b && ! test -s fixed); then echo broken; exit 1; fi; echo ready"}`)
+	const logOnly = "untrusted-output-for-log-only"
+	t.Setenv("PROOF_OUTPUT", logOnly)
+	run := proofRun(t, `{"mode":"reproduce","expect":"reads a even with b","failure":"broken","command":"if ! test -s a || (test -s b && ! test -s fixed); then echo broken; exit 1; fi; echo $PROOF_OUTPUT"}`)
 	must(t, runController(t.Context(), run))
 	after := reloaded(t, run)
 	if after.Round != 1 || gitOutput(t, "show", run.resultBranch()+":fixed") != "corrected" {
@@ -81,7 +83,7 @@ func TestProofReplaysAtIntegration(t *testing.T) {
 			t.Fatal("wrong integrated revision", record)
 		}
 		if record.Task == 1 {
-			want := "ready"
+			want := logOnly
 			if record.Stage == baselineStage || record.Status == verdictFail {
 				want = "broken"
 			}
@@ -98,8 +100,11 @@ func TestProofReplaysAtIntegration(t *testing.T) {
 	if len(reviews) != 1 || !strings.Contains(reviews[0], audit.Attempts[0].Evidence) || !strings.Contains(reviews[0], audit.Attempts[4].Evidence) || strings.Contains(reviews[0], audit.Attempts[3].Evidence) {
 		t.Fatal("reviewer lacked the baseline or received stale evidence")
 	}
+	if strings.Contains(reviews[0], logOnly) {
+		t.Fatal("inlined untrusted log output in the review prompt")
+	}
 	must(t, os.Remove(audit.Attempts[0].Evidence))
-	if _, err := after.target("").reviewEvidence(); err == nil {
+	if _, err := after.target("").reviewProofPaths(); err == nil {
 		t.Fatal("accepted missing baseline")
 	}
 	if read(t, "README") != "uncommitted" || strings.Count(gitOutput(t, "worktree", "list"), "worktrees/") != 0 {

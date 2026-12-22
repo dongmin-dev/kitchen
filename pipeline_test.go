@@ -398,12 +398,14 @@ func TestKitchenDefaults(t *testing.T) {
 	fixture(t, "")
 	t.Setenv("KITCHEN_STATE_DIR", "")
 	t.Setenv("KITCHEN_CHEF", "")
+	t.Setenv("KITCHEN_CLAUDE", "")
+	t.Setenv("KITCHEN_CODEX", "")
 	if got := stateDir(); got != filepath.Join(os.Getenv("HOME"), ".kitchen") {
 		t.Fatal(got)
 	}
 	config, _, err := chefOptions(t.Context(), nil)
 	must(t, err)
-	if config.ChefModel != "claude-mythos-5-2" || config.ClaudeModel != "claude-opus-5-5" || config.CodexModel != "gpt-6.3-astra" {
+	if config.ChefModel != "claude-mythos-5-2" || config.ClaudeModel != "claude-opus-5-6" || config.CodexModel != "gpt-6.3-astra" {
 		t.Fatalf("unexpected model defaults: %+v", config)
 	}
 }

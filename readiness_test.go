@@ -200,7 +200,7 @@ test "$1" = -e
 cat >/dev/null
 if [ "$FP" = empty ]; then exit 1; fi
 echo "$FP"`,
-		"xcodebuild": `if [ "$1" = -version ]; then echo "Xcode 27"; exit; fi
+		"xcodebuild": `if [ "$1" = -version ]; then echo "Xcode $XCODE_VERSION"; exit; fi
 test -d ios/Demo.xcworkspace
 while [ "$#" -gt 0 ]; do
  case "$1" in
@@ -211,7 +211,7 @@ while [ "$#" -gt 0 ]; do
 done
 app="$build/Release-iphonesimulator/Demo.app"
 mkdir -p "$app"
-echo "$FP" > "$app/Info.plist"`,
+echo "$XCODE_VERSION $FP" > "$app/Info.plist"`,
 		"npx": `case "$2" in
  @expo/fingerprint@*) if [ "$FP" = empty ]; then echo '{"hash":"a","sources":[]}'; exit; fi; printf '{"hash":"%s","sources":[{}]}\n' "$FP";;
  @expo/repack-app@*)
@@ -232,16 +232,20 @@ esac`,
 		}
 		must(t, os.WriteFile(filepath.Join(tools, tool), []byte("#!/bin/sh\nset -eu\n"+script+"\n"), 0700))
 	}
-	for i, fingerprint := range []string{"a", "a", "b"} {
-		t.Setenv("FP", fingerprint)
+	updates := []struct{ xcode, fingerprint string }{
+		{"27.2", "a"}, {"27.2", "a"}, {"27.2", "b"}, {"27.3", "b"},
+	}
+	for i, update := range updates {
+		t.Setenv("XCODE_VERSION", update.xcode)
+		t.Setenv("FP", update.fingerprint)
 		content := strings.Repeat("update", i+1)
 		must(t, os.WriteFile("README", []byte(content), 0600))
 		gitOutput(t, "add", "README")
 		gitOutput(t, "commit", "-m", "change")
 		app, err := run.target("").expoSimulatorApp(t.Context(), run.Dir)
 		must(t, err)
-		if read(t, filepath.Join(app, "Info.plist")) != fingerprint+"\n" || read(t, filepath.Join(app, "bundle")) != content {
-			t.Fatal("stale app")
+		if read(t, filepath.Join(app, "Info.plist")) != update.xcode+" "+update.fingerprint+"\n" || read(t, filepath.Join(app, "bundle")) != content {
+			t.Fatalf("stale app for Xcode %s and fingerprint %s", update.xcode, update.fingerprint)
 		}
 	}
 	t.Setenv("FP", "empty")
@@ -261,10 +265,10 @@ esac`,
 	if _, err := os.Stat(os.Getenv("TRACE") + ".local"); !os.IsNotExist(err) {
 		t.Fatal("Expo step escaped SSH builder")
 	}
-	if host != "" && strings.Count(read(t, filepath.Join(tools, "calls")), "ssh") != 4 {
+	if host != "" && strings.Count(read(t, filepath.Join(tools, "calls")), "ssh") != len(updates)+1 {
 		t.Fatal("expected one SSH command per app")
 	}
-	if len(builds) != 2 || builds[0] != builds[1] || !strings.HasPrefix(builds[0], tools+"/Library/Caches/Kitchen/") {
+	if len(builds) != 3 || builds[0] != builds[1] || builds[1] == builds[2] || !strings.HasPrefix(builds[0], tools+"/Library/Caches/Kitchen/") {
 		t.Fatal(builds)
 	}
 }

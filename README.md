@@ -61,11 +61,13 @@ flowchart LR
 | Role | Default model |
 | --- | --- |
 | Chef | `claude-mythos-5-2` |
-| Workers and reviewers | `claude-opus-5-5` and `gpt-6.3-astra` |
+| Workers and reviewers | `claude-opus-5-6` and `gpt-6.3-astra` |
 | Tester and UI checks | `gpt-6.3-astra` |
-| Designer | `claude-opus-5-5` |
+| Designer | `claude-opus-5-6` |
 
 Chef always starts with `high` reasoning effort, including when you choose another model with `--chef-model` or `KITCHEN_CHEF`.
+
+Claude workers, reviewers and the Designer share one model setting. If your account lacks Opus 5.6 access or its [data retention requirements](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide) conflict with your policy, choose another model with `--claude-model` or `KITCHEN_CLAUDE`. The flag takes precedence.
 
 ## Quick start
 
@@ -220,7 +222,8 @@ Start Kitchen in the folder that holds the repositories, for example `example/` 
 | Figma | The Figma tools enabled in Claude Code |
 
 - Chef decides which platforms a request touches. Every UI check must produce a screenshot to pass.
-- For iOS, Kitchen creates a simulator for the run and deletes it afterwards. The device is an iPhone 17 unless you set `KITCHEN_SIM_DEVICE`.
+- The build host's active Xcode supplies the SDKs. For example, Xcode 27.3 includes the macOS 27.3 and iOS 27.3 SDKs. To test on iOS 27.3, [install its Simulator runtime](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components) on the Mac running Kitchen.
+- For iOS, Kitchen creates a simulator using the newest compatible runtime installed locally and deletes the device afterwards. The device is an iPhone 17 unless you set `KITCHEN_SIM_DEVICE`.
 - For Expo apps, Kitchen runs `npm ci`, fingerprinting, native compilation and JavaScript repacking on the selected build host. It caches the native app there by project, toolchain and fingerprint, then returns a freshly bundled `.app` for the local simulator. Commit `package-lock.json` at the project root. The builder needs Xcode, Node.js, npm and CocoaPods.
 - Chef brings in the Designer for new interfaces and visual redesigns unless you tell it not to. Give Chef a link to edit an existing file or ask for a new one.
 - For design work alone, run `kitchen` as usual and ask Chef to edit only Figma. Include the file link and the frames to change. The Designer checks the rendered frames and returns a link, frame IDs and a summary in `kitchen status <id>`. No code worker, build, branch or pull request is needed. Omit `--ui` and `--test` for these runs.

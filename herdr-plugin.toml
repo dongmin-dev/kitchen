@@ -1,6 +1,6 @@
 id = "dongmin.kitchen"
 name = "Kitchen"
-version = "2.5.1"
+version = "2.5.2"
 min_herdr_version = "0.9.5"
 description = "Watch autonomous Kitchen runs across repositories"
 platforms = ["linux", "macos"]

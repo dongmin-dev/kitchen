@@ -9,6 +9,37 @@ import (
 	"time"
 )
 
+func TestCodexCheckStartup(t *testing.T) {
+	for _, scenario := range []struct {
+		mode            string
+		starts, prompts int
+	}{
+		{"canonical-start", 2, 1},
+		{"failed-start", 1, 0},
+	} {
+		t.Run(scenario.mode, func(t *testing.T) {
+			fixture(t, scenario.mode)
+			t.Setenv("PATH", os.Getenv("PATH")+strings.Repeat(":/extra tools/bin", 128))
+			run, err := startRun(t, "--local", "--workers", "claude", "--build-host", "fixture")
+			if scenario.mode == "failed-start" {
+				if err == nil || run.Phase != phaseBlocked || !strings.Contains(run.Problem, "terminal write failed") {
+					t.Fatal("expected an ambiguous launch to block the run", err, run.Reports)
+				}
+			} else {
+				must(t, err)
+			}
+			trace := read(t, os.Getenv("TRACE")+".herdr")
+			for _, role := range []string{"r0-review-codex", "r0-tests"} {
+				starts := strings.Count(trace, "agent start k-"+role+"-")
+				prompts := strings.Count(trace, "agent prompt k-"+role+"-")
+				if starts != scenario.starts || prompts != scenario.prompts {
+					t.Errorf("%s got %d starts and %d prompts, want %d and %d", role, starts, prompts, scenario.starts, scenario.prompts)
+				}
+			}
+		})
+	}
+}
+
 func TestPromptDelivery(t *testing.T) {
 	for _, scenario := range []struct {
 		mode, provider, problem string

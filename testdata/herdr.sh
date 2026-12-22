@@ -32,6 +32,19 @@ case "$1 $2" in
     codex) case " $* " in *" --dangerously-bypass-approvals-and-sandbox "*) ;; *) exit 32;; esac ;;
     *) exit 33 ;;
    esac
+   case "${MODE:-}:$5" in
+     canonical-start:codex|failed-start:codex)
+       if [ ! -e "$store/$7.start" ]; then
+         printf '%s\n' "$*" > "$store/$7.start"
+         message='terminal write failed'
+         if [ "$MODE" = canonical-start ]; then
+           message='input contains a 1603-byte line but the terminal is in canonical mode with a 1024-byte limit; wait for the shell prompt and retry'
+         fi
+         printf '{"error":{"code":"agent_start_input_failed","message":"%s"},"id":"cli:agent:start"}\n' "$message" >&2
+         exit 1
+       fi
+       test "$*" = "$(cat "$store/$7.start")" ;;
+   esac
    echo "$7" > "$store/$3.id"
    echo "$5" > "$store/$3.kind"
    echo "00000000-0000-7000-8000-${3##*-}" > "$store/$3.uuid"

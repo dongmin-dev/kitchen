@@ -112,11 +112,12 @@ func herdr(ctx context.Context, args ...string) (HerdrResponse, error) {
 }
 
 const (
-	herdrAgentNotFound = "agent_not_found"
-	herdrAgentNotReady = "agent_not_ready"
-	herdrAgentBlocked  = "agent_blocked"
-	herdrPromptStalled = "agent_prompt_stalled"
-	herdrPaneBusy      = "agent_pane_busy"
+	herdrAgentNotFound    = "agent_not_found"
+	herdrAgentNotReady    = "agent_not_ready"
+	herdrAgentBlocked     = "agent_blocked"
+	herdrPromptStalled    = "agent_prompt_stalled"
+	herdrPaneBusy         = "agent_pane_busy"
+	herdrStartInputFailed = "agent_start_input_failed"
 )
 
 func herdrFailed(err error, code string) bool {
@@ -306,19 +307,21 @@ func (run *Run) claimPanel(ctx context.Context, assignment Assignment, key, stem
 	return panel, false, run.openPanel(ctx, assignment.Dir, &panel)
 }
 
+func herdrWaitingForShell(err error) bool {
+	return herdrFailed(err, herdrPaneBusy) ||
+		herdrFailed(err, herdrStartInputFailed) &&
+			strings.Contains(err.Error(), "canonical mode") &&
+			strings.Contains(err.Error(), "wait for the shell prompt and retry")
+}
+
 func (panel *Panel) startAgent(ctx context.Context, flags []string) error {
 	args := append([]string{"agent", "start", panel.AgentName, "--kind", string(panel.Provider), "--pane", panel.PaneID, "--timeout", "60000", "--"}, flags...)
 	for attempt := 0; ; attempt++ {
 		_, err := herdr(ctx, args...)
-		if err == nil {
+		if err == nil || herdrFailed(err, herdrAgentNotReady) {
 			return nil
 		}
-		startedButBlocked := herdrFailed(err, herdrAgentNotReady)
-		paneBusy := herdrFailed(err, herdrPaneBusy)
-		if startedButBlocked {
-			return nil
-		}
-		if !paneBusy || attempt >= 20 {
+		if !herdrWaitingForShell(err) || attempt >= 20 {
 			return err
 		}
 		if err = sleep(ctx, time.Second); err != nil {
